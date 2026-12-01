@@ -56,6 +56,9 @@ h3 .gcn{font-size:15px}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;border:1px solid var(--border);color:var(--muted);margin:1px 2px}
 .pill.hot{border-color:#f8514966;color:var(--hot)}
 .pill.new{border-color:#3fb95066;color:var(--up);background:#3fb95011}
+.nr-sort{background:none;border:1px solid var(--border);color:var(--muted);cursor:pointer;padding:0 5px;font-size:11px;border-radius:4px;opacity:.9;margin-left:3px;line-height:1.3}
+.nr-sort:hover{opacity:1;color:var(--accent);border-color:var(--accent)}
+.nr-sort.active{color:var(--accent)!important;font-weight:700;opacity:1;border-color:var(--accent)}
 .chg-up{color:var(--up);font-weight:600}
 .chg-down{color:var(--hot);font-weight:600}
 .badge-fire{background:linear-gradient(90deg,#f8514955,#d2992255);border:1px solid #f8514966;color:#ffb3ad;padding:2px 10px;border-radius:10px;font-size:11px;font-weight:600}
@@ -558,7 +561,9 @@ async function loadEpic(){
 }
 
 /* ============ 新发售 ============ */
-let NR_STATE={days:3,date:null,month:null,f:new Set()};
+let NR_STATE={days:3,date:null,month:null,f:new Set(),sort:null};  // sort: null | {k:'reviews'|'price'|'name'|'userscore', dir:'asc'|'desc'}
+let NR_DATA=null;  // 最近一次 API 原始 by_day（排序/筛选在客户端重算，不重复请求）
+const NR_SORT_LABEL={name:'名称',price:'价格',reviews:'评论数',userscore:'好评率'};
 const NR_MONTH_CN=['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
 function nrHeat(c,max){
   if(!c)return 'transparent';
@@ -687,11 +692,40 @@ async function loadNewRel(days,keepDays){
       const complete=c.complete?'计数完整':'第一页未翻完，Valve 侧可能更多';
       cov=`<div class="src" style="margin:2px 0 6px">🔎 采集覆盖自检（${c.date}）：库内 ${c.db_count} / Valve 官方 ${c.valve_count}（${complete}）${pct?` = ${pct}%`:''}</div>`;
     }
-    if(!j.by_day.length){$('nr-body').innerHTML=cov+`<div class="empty-tip">${NR_STATE.date?NR_STATE.date+' 无新发售记录':'窗口内无新发售'}</div>`;return}
-    $('nr-body').innerHTML=cov+j.by_day.map(d=>{
-      const today=new Date().toISOString().slice(0,10);
-      const isToday=d.date===today;
-      const rows=d.games.map(g=>{
+    NR_DATA={by_day:j.by_day,cov};
+    nrRenderList();
+  }catch(e){$('nr-body').innerHTML='<div class="empty-tip">加载失败</div>'}
+}
+/* 列表渲染：对 NR_DATA 应用当前排序（组内排序，保持按天分组结构），绑定表头排序按钮 */
+function nrRenderList(){
+  if(!NR_DATA){return}
+  const {by_day,cov}=NR_DATA;
+  if(!by_day.length){$('nr-body').innerHTML=cov+`<div class="empty-tip">${NR_STATE.date?NR_STATE.date+' 无新发售记录':'窗口内无新发售'}</div>`;return}
+  const S=NR_STATE.sort;
+  const keyf={
+    name:g=>(g.name||'').toLowerCase(),
+    price:g=>g.price_usd==null?-1:g.price_usd,
+    reviews:g=>g.reviews==null?-1:g.reviews,
+    userscore:g=>g.userscore==null?-1:g.userscore
+  }[S?.k];
+  const sorted=by_day.map(d=>{
+    if(!S||!keyf)return d;
+    const gs=[...d.games].sort((a,b)=>{
+      const va=keyf(a),vb=keyf(b);
+      if(typeof va==='string')return S.dir==='asc'?va.localeCompare(vb):vb.localeCompare(va);
+      // 空值(-1)永远沉底，不随方向翻转
+      if(va<0&&vb<0)return 0; if(va<0)return 1; if(vb<0)return -1;
+      return S.dir==='asc'?va-vb:vb-va;
+    });
+    return {...d,games:gs};
+  });
+  const arrow=k=>S&&S.k===k?(S.dir==='desc'?'▼':'▲'):'⇅';
+  const sbtn=(k,t)=>`<button class="nr-sort${S&&S.k===k?' active':''}" data-k="${k}" title="${t}">${arrow(k)}</button>`;
+  $('nr-body').innerHTML=cov+sorted.map(d=>{
+    const today=new Date().toISOString().slice(0,10);
+    const isToday=d.date===today;
+    const sortNote=S?` <span class="pill" style="border-color:var(--accent);color:var(--accent)" title="排序在每个日期组内生效，保持按天分组">排序：${NR_SORT_LABEL[S.k]}${S.dir==='desc'?'↓':'↑'}</span>`:'';
+    const rows=d.games.map(g=>{
         const rev=g.reviews?`${g.reviews} 评`:'—';
         const us=g.userscore!=null?`${g.userscore}% 好评`:'—';
         const gl=(g.genres||[]); const fk=NR_STATE.f.has('indie')?'Indie':null;
@@ -704,10 +738,19 @@ async function loadNewRel(days,keepDays){
         <td>${gs.map(x=>`<span class="pill${x===fk?' new':''}">${esc(x)}</span>`).join('')||'—'}</td>
         <td><a href="https://store.steampowered.com/app/${g.game_id}" target="_blank">商店页 ↗</a></td>
       </tr>`}).join('');
-      return `<h3 style="margin:14px 0 8px">${d.date} ${isToday?'<span class="pill new">今天</span>':''}${NR_STATE.date?' <span class="pill hot">日历筛选中</span>':''} <span class="src">${d.count} 款</span></h3>
-        <table><tr><th>游戏</th><th class="num-r">价格</th><th class="num-r">口碑</th><th>类型</th><th>链接</th></tr>${rows}</table>`;
+      return `<h3 style="margin:14px 0 8px">${d.date} ${isToday?'<span class="pill new">今天</span>':''}${NR_STATE.date?' <span class="pill hot">日历筛选中</span>':''} <span class="src">${d.count} 款</span>${sortNote}</h3>
+        <table><tr><th>游戏${sbtn('name','按名称排序')}</th><th class="num-r">价格${sbtn('price','按价格排序')}</th><th class="num-r">口碑${sbtn('reviews','按评论数排序')}<br><span class="src" style="font-weight:400">好评率${sbtn('userscore','按好评率排序')}</span></th><th>类型</th><th>链接</th></tr>${rows}</table>`;
     }).join('');
-  }catch(e){$('nr-body').innerHTML='<div class="empty-tip">加载失败</div>'}
+  // 表头排序按钮：三态循环 desc → asc → 取消（首次点击按该列最有用的方向：数值列先降序，名称先升序）
+  document.querySelectorAll('#nr-body .nr-sort').forEach(b=>{
+    b.onclick=()=>{
+      const k=b.dataset.k;
+      if(!S||S.k!==k)NR_STATE.sort={k,dir:k==='name'?'asc':'desc'};
+      else if(S.dir===(k==='name'?'asc':'desc'))NR_STATE.sort={k,dir:k==='name'?'desc':'asc'};
+      else NR_STATE.sort=null;
+      nrRenderList();
+    };
+  });
 }
 
 /* ============ 详情弹窗 ============ */
