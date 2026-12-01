@@ -171,8 +171,9 @@ def api_new_releases():
             target = dt.datetime.strptime(date_filter, "%Y-%m-%d").date()
             rdates = sorted(rdate_variants(target))
         except ValueError:
-            rdates = []
+            target, rdates = None, []
     else:
+        target = None
         cutoff = dt.date.today() - dt.timedelta(days=days)
         vs = set()
         for i in range(days + 1):
@@ -192,13 +193,79 @@ def api_new_releases():
         except ValueError:
             continue
         meta = jload(r["meta_json"], {}) or {}
+        # 口碑字段：positive/negative 来自 SteamSpy 商店页评论数；userscore=0 是「无评分」脏值，视为无
+        pos, neg = meta.get("positive") or 0, meta.get("negative") or 0
+        reviews = pos + neg
+        us = meta.get("userscore") or 0
         byday[d.isoformat()].append({
             "game_id": r["game_id"], "name": r["name"], "name_cn": r["name_cn"],
             "developer": r["developer"], "genres": jload(r["genres"], []),
             "price_usd": meta.get("price_usd"),
-            "reviews_total": meta.get("reviews_total_store"),
+            "reviews": reviews if reviews > 0 else None,
+            "userscore": us if us > 0 else None,
             "source": "Steam官方搜索接口",
         })
+    # ---- 筛选（多选 toggle 自由组合；每项都是真实观测字段，不做评分推算）----
+    #  reviewed=有商店评论  rated=有 Steam 好评率  paid=付费  free=免费  indie=自标 Indie  untagged=无类型(小体量)
+    f = set((request.args.get("f") or "").split(","))
+    f = {x for x in f if x in ("reviewed", "rated", "paid", "free", "indie", "untagged")}
+    def keep(g):
+        if "reviewed" in f and not g["reviews"]: return False
+        if "rated" in f and not g["userscore"]: return False
+        if "paid" in f and not (g["price_usd"] and g["price_usd"] > 0): return False
+        if "free" in f and g["price_usd"] != 0: return False
+        if "indie" in f and "Indie" not in (g["genres"] or []): return False
+        if "untagged" in f and (g["genres"] or []): return False
+        return True
+    for k in byday: byday[k] = [g for g in byday[k] if keep(g)]
+    # ---- 历年同期横向对比 ----
+    #  口径：valve_daily_counts（Valve 官方搜索接口逐日计数，category1=998 仅游戏），
+    #  与 games 表采集口径独立——games 表 2026-10 前来自 SteamSpy 全量扫描，不适合做历年对比。
+    #  窗口：锚定日 ±2 天（共 5 天）；只计 complete=1 的日期；某年窗口内有缺日则标注不完整。
+    anchor = target if (date_filter and target) else dt.date.today()
+    vrows = []
+    try:
+        vrows = con.execute("SELECT date, count, complete FROM valve_daily_counts").fetchall()
+    except Exception:
+        pass   # 表尚未创建（首次回填未跑）→ has_table=False，前端显示提示而不报错
+    vmap = {}
+    for vd, vc, vcmp in vrows:
+        try:
+            vmap[dt.date.fromisoformat(vd)] = (vc, vcmp)
+        except ValueError:
+            continue
+    yrs = sorted({d.year for d in vmap}) if vmap else []
+    yday_counts, partial_years = {}, []
+    for y in yrs:
+        try:
+            base = dt.date(y, anchor.month, anchor.day)
+        except ValueError:      # 2/29 → 非闰年跳过
+            continue
+        if base > dt.date.today():
+            continue            # 未来窗口不统计
+        tot, missing = 0, 0
+        for o in range(-2, 3):
+            rec = vmap.get(base + dt.timedelta(days=o))
+            if rec is None or rec[1] != 1:
+                missing += 1
+            else:
+                tot += rec[0]
+        if missing == 5:
+            continue            # 该年完全无数据 → 不列
+        yday_counts[y] = tot
+        if missing:
+            partial_years.append(f"{y}(缺{missing}天)")
+    this_y = yday_counts.get(anchor.year)
+    yoy = None
+    if this_y is not None and anchor.year - 1 in yday_counts and yday_counts[anchor.year - 1] > 0 \
+            and not any(str(anchor.year) in p or str(anchor.year - 1) in p for p in partial_years):
+        yoy = round(this_y / yday_counts[anchor.year - 1], 2)
+    coverage = None
+    rec = vmap.get(anchor)
+    if rec:
+        coverage = {"date": anchor.isoformat(), "valve_count": rec[0],
+                    "db_count": counts.get(anchor.isoformat(), 0),
+                    "complete": bool(rec[1])}
     # 天列表：精确日期筛选 or 窗口
     if date_filter:
         days_out = [{"date": date_filter,
@@ -211,7 +278,14 @@ def api_new_releases():
                     for d, v in sorted(sel, reverse=True)]
     con.close()
     return jsonify({"ok": True, "days": days, "date": date_filter or None,
-                    "calendar": calendar, "by_day": days_out})
+                    "calendar": calendar, "by_day": days_out,
+                    "filters": sorted(f),
+                    "yoy": {"anchor": anchor.isoformat(),
+                            "by_year": yday_counts,     # {年: 同日±2天 Valve 计数}
+                            "yoy": yoy,                 # 今年/去年 倍数；去年无数据或任一年缺日则 None
+                            "partial": partial_years,   # 窗口内有缺日的年份标注
+                            "has_table": bool(vmap)},   # false = valve_daily_counts 尚未回填
+                    "coverage": coverage})
 
 
 @app.route("/api/hot")

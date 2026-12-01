@@ -124,6 +124,17 @@ CREATE TABLE IF NOT EXISTS wx_minigame_docs (
     cate_id INTEGER,
     fetched_at TEXT
 );
+-- Valve 官方搜索接口逐日新发售计数（category1=998 仅游戏）。独立于 games 表：
+-- games 表历史来自 SteamSpy 全量扫描（仅含达到拥有者阈值的游戏），不能做历年对比；
+-- 本表由 collect_valve_daily 回填/每日追加，口径始终 = Valve 官方搜索页真实计数。
+CREATE TABLE IF NOT EXISTS valve_daily_counts (
+    date TEXT PRIMARY KEY,            -- YYYY-MM-DD（发售日）
+    count INTEGER NOT NULL,           -- Valve 搜索页该日已发售条数
+    complete INTEGER DEFAULT 1,       -- 1=翻页越过该日(计数完整) 0=该日在第一页范围外(可能截断)
+    pages_scanned INTEGER,
+    fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_valve_daily_date ON valve_daily_counts(date);
 """
 
 # 老库迁移：幂等加列
@@ -241,6 +252,7 @@ def upsert_game(con, platform, game_id, name=None, name_cn=None, developer=None,
              release_date=COALESCE(excluded.release_date, games.release_date),
              meta_json=COALESCE(excluded.meta_json, games.meta_json),
              desc_cn=COALESCE(excluded.desc_cn, games.desc_cn),
+             first_seen=COALESCE(games.first_seen, excluded.first_seen),
              last_seen=excluded.last_seen""",
         (platform, game_id, name, name_cn, developer, publisher,
          json.dumps(genres, ensure_ascii=False) if genres else None,
@@ -1016,7 +1028,7 @@ def collect_insights(con, date=None, max_games=120):
     log(f"insights 完成: {len(rows)} 款已采集")
 
 
-def collect_new_releases(con, date, days=5, max_pages=12):
+def collect_new_releases(con, date, days=10, max_pages=30):
     """Steam 每日新发售追踪（官方搜索接口 sort_by=Released_DESC）。
     只入库真实观测：appid+名称+官方发售日字符串；含当日新游戏时顺带
     l=schinese 中文名探测（可失败，不影响入库）。幂等。
@@ -1081,6 +1093,81 @@ def collect_new_releases(con, date, days=5, max_pages=12):
     con.commit()
     log(f"new_releases: 窗口 {days}d 新增 {added} 款（扫描 {seen} 款已发售）")
     return added, seen
+
+
+def collect_valve_daily(con, date, backfill_days=0, max_pages=40):
+    """Valve 官方逐日新发售计数 → valve_daily_counts（历年同期对比的唯一口径）。
+    与 collect_new_releases 共用搜索接口，但只做「按日计数」不入 games 表。
+    backfill_days=0 → 每日增量：从最新翻到已有完整记录的第一天为止；
+    backfill_days=N → 一次性回填最近 N 天（用于补齐历史，可断点续跑）。
+    429 自动退避；每 10 页 commit 一次。"""
+    import urllib.request, datetime as _dt
+    UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    MON = {m: i + 1 for i, m in enumerate(
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+
+    def _parse(rd):
+        m = re.match(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4})", rd or "")
+        return _dt.date(int(m.group(3)), MON[m.group(1)], int(m.group(2))) if m else None
+
+    # 起点（floor）：每日增量 → 库内最近的 complete=1 日期（只需补它之后的空缺）；
+    # 回填模式 → 今天 - backfill_days。翻页越过 floor 即停。
+    if backfill_days:
+        floor = _dt.date.today() - _dt.timedelta(days=backfill_days)
+    else:
+        row = con.execute("SELECT MAX(date) FROM valve_daily_counts WHERE complete=1 AND date < date('now','-1 day')").fetchone()
+        floor = _dt.date.fromisoformat(row[0]) if row and row[0] else _dt.date.today() - _dt.timedelta(days=7)
+        # 最多回看 20 天，避免库内长期空缺时每日任务翻太多页
+        hard_floor = _dt.date.today() - _dt.timedelta(days=20)
+        if floor < hard_floor: floor = hard_floor
+    counts, oldest, stopped_by_floor = {}, None, False
+    for page in range(max_pages):
+        j = None
+        for attempt in range(6):
+            try:
+                url = ("https://store.steampowered.com/search/results/?query"
+                       f"&start={page * 100}&count=100&sort_by=Released_DESC&infinite=1&cc=us&l=en&category1=998")
+                j = json.loads(urllib.request.urlopen(
+                    urllib.request.Request(url, headers=UA), timeout=25).read())
+                break
+            except Exception as e:
+                if "429" in str(e) or "timeout" in str(e).lower():
+                    time.sleep(5 * (attempt + 1)); continue
+                log(f"valve_daily page {page} fail: {e}"); break
+        if j is None: break
+        html = j.get("results_html", "")
+        if not html: break
+        n = 0
+        for blk in html.split("search_result_row"):
+            if "Coming soon" in blk: continue
+            m = re.search(r'responsive_secondrow">\s*([A-Z][a-z]{2} \d{1,2}, \d{4})', blk)
+            d = _parse(m.group(1)) if m else None
+            if not d: continue
+            counts[d] = counts.get(d, 0) + 1; n += 1
+        if n == 0: break
+        oldest = min(counts)
+        if oldest < floor:                 # 已越过目标 → 最旧那天完整（翻页穿过了它），可停
+            stopped_by_floor = True; break
+        time.sleep(1.1)
+    if not counts:
+        log("valve_daily: 无数据"); return 0
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    written = 0
+    for d, c in counts.items():
+        # 规则：翻页「越过」了某天（之后还看到更早的日期）→ 该天计数完整；
+        # 停在最旧那天且未越过（页数用尽/被截断）→ complete=0，下次补。
+        complete = 1 if (d != oldest or stopped_by_floor) else 0
+        # 今天/昨天可能还在增加（时区/延迟上架），也标 0，由每日任务刷新
+        if d >= _dt.date.today() - _dt.timedelta(days=1): complete = 0
+        con.execute("INSERT INTO valve_daily_counts (date,count,complete,pages_scanned,fetched_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(date) DO UPDATE SET count=excluded.count, complete=excluded.complete, "
+                    "pages_scanned=excluded.pages_scanned, fetched_at=excluded.fetched_at "
+                    "WHERE excluded.complete>=valve_daily_counts.complete",
+                    (d.isoformat(), c, complete, max_pages, now))
+        written += 1
+    con.commit()
+    log(f"valve_daily: 写入 {written} 天（{min(counts)} ~ {max(counts)}），floor={floor}")
+    return written
 
 
 def collect_steam_events(con, date):
@@ -1340,6 +1427,7 @@ def main():
     con.commit()
 
     for fn in (collect_steam, collect_steam_universe, collect_new_releases,
+               collect_valve_daily,
                collect_roblox, collect_epic, collect_taptap, collect_insights,
                collect_steam_events, collect_wx_minigame_news,
                collect_wx_minigame_cases, collect_wx_minigame_docs):
@@ -1358,7 +1446,16 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys as _sys
+    # 一次性回填 Valve 逐日计数（历年对比口径）：python3 collect.py --valve-backfill 400
+    if "--valve-backfill" in _sys.argv:
+        i = _sys.argv.index("--valve-backfill")
+        n = int(_sys.argv[i + 1]) if i + 1 < len(_sys.argv) and _sys.argv[i + 1].isdigit() else 365
+        _con = ensure_db()
+        collect_valve_daily(_con, today(), backfill_days=n, max_pages=10_000)
+        _con.close()
+    else:
+        main()
 
 
 # ============================================================ 并行富化 =====

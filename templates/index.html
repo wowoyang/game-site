@@ -234,6 +234,19 @@ h3 .gcn{font-size:15px}
     </h2>
     <div id="nr-calendar"></div>
     <div class="src" id="nr-cal-tip" style="margin:6px 0">背景色越深=当日新发售越多（真实观测）· 点击某天筛选该日 · 再点取消<span id="nr-clear" style="display:none;margin-left:10px;cursor:pointer;color:var(--accent)">✕ 清除筛选</span></div>
+    <!-- 历年同期横向对比（Valve 官方逐日计数，独立于库内采集口径）-->
+    <div id="nr-yoy" style="margin:10px 0"></div>
+    <!-- 口碑/价格 筛选 toggle（自由多选，均为真实观测字段）-->
+    <div id="nr-filters" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 4px">
+      <span class="src">筛选：</span>
+      <button class="cal-nav nr-f" data-f="reviewed" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="Steam 商店页有 ≥1 条玩家评论（SteamSpy 观测）">有评论</button>
+      <button class="cal-nav nr-f" data-f="rated" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="有 Steam 好评率（userscore>0；userscore=0 为无评分脏值已排除）">有好评率</button>
+      <button class="cal-nav nr-f" data-f="paid" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="价格 > $0">付费</button>
+      <button class="cal-nav nr-f" data-f="free" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="价格 = $0">免费</button>
+      <button class="cal-nav nr-f" data-f="indie" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="类型自标含 Indie">独立</button>
+      <button class="cal-nav nr-f" data-f="untagged" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="无类型字段（通常为小体量/未填元数据）">无类型</button>
+      <span class="src" id="nr-f-count" style="margin-left:6px"></span>
+    </div>
     <div id="nr-body"><div class="loading">加载中…</div></div>
   </div>
 </div>
@@ -545,12 +558,61 @@ async function loadEpic(){
 }
 
 /* ============ 新发售 ============ */
-let NR_STATE={days:3,date:null,month:null};
+let NR_STATE={days:3,date:null,month:null,f:new Set()};
 const NR_MONTH_CN=['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
 function nrHeat(c,max){
   if(!c)return 'transparent';
   const t=Math.min(1,Math.sqrt(c/(max||1)));
   return `rgba(74,222,128,${0.12+t*0.88})`;
+}
+/* 历年同期横向对比卡：Valve 官方逐日计数（valve_daily_counts 表），±2 天窗口；不估算 */
+function nrRenderYoy(y){
+  const el=$('nr-yoy');
+  if(!y){el.innerHTML='';return}
+  if(!y.has_table){
+    el.innerHTML=`<details style="margin-top:4px"><summary style="cursor:pointer;font-weight:600">📈 历年同期对比</summary>
+      <div class="src" style="margin-top:6px">Valve 官方逐日计数尚未回填（valve_daily_counts 表为空）。首次回填任务运行后自动出现。
+      库内 2026-10 之前的历史来自 SteamSpy 全量扫描（仅含达到拥有者阈值的游戏），不适合直接作历年对比，故在官方计数回填前本卡不作任何推算。</div></details>`;
+    return;
+  }
+  const an=new Date(y.anchor+'T00:00:00'); const md=(an.getMonth()+1)+'月'+an.getDate()+'日';
+  const thisY=+y.anchor.slice(0,4);
+  const yrs=Object.keys(y.by_year||{}).map(Number).sort();
+  const partial=y.partial||[];
+  if(!yrs.length){
+    el.innerHTML=`<details style="margin-top:4px" open><summary style="cursor:pointer;font-weight:600">📈 历年同期对比 <span class="src">同「${md}」前后 ±2 天 · Valve 官方计数</span></summary>
+      <div class="src" style="margin-top:6px">「${md}」±2 天窗口暂无完整的 Valve 官方逐日计数（回填尚未覆盖该时段）。不作推算。</div></details>`;
+    return;
+  }
+  const max=Math.max(...yrs.map(k=>y.by_year[k]),1);
+  const rows=yrs.map(yy=>{
+    const v=y.by_year[yy]||0; const w=v/max*100;
+    const isCur=yy===thisY;
+    const tag=yy===thisY?'<span class="pill new">今年</span>':(yy===thisY-1?'<span class="pill">去年</span>':'');
+    const part=partial.find(p=>p.startsWith(String(yy)));
+    const ptag=part?`<span class="src" title="该年窗口内有日期尚无完整官方计数，数值偏低">⚠${part.split('(')[1]}</span>`:'';
+    return `<div style="display:grid;grid-template-columns:60px 1fr 56px;gap:8px;align-items:center;margin:3px 0">
+      <span class="src">${yy}${tag}</span>
+      <div style="background:var(--bg3);border-radius:4px;height:14px;position:relative;overflow:hidden">
+        <div style="position:absolute;left:0;top:0;bottom:0;width:${w}%;background:${isCur?'var(--accent)':'rgba(148,163,184,.55)'}"></div></div>
+      <span style="text-align:right;font-variant-numeric:tabular-nums">${v}${ptag}</span></div>`;
+  }).join('');
+  let cmp='';
+  if(y.yoy!=null){
+    const up=y.yoy>=1;
+    cmp=`今年同窗口 <b>${y.by_year[thisY]}</b> 款，去年 <b>${y.by_year[thisY-1]}</b> 款 → <b style="color:${up?'var(--accent)':'#f87171'}">×${y.yoy}</b>`;
+  }else if(y.by_year[thisY-1]==null){
+    cmp=`去年同窗口无完整的 Valve 官方计数（回填未覆盖），不作倍数推算`;
+  }else{
+    cmp=`去年同窗口数据不完整或缺日，不作倍数推算`;
+  }
+  el.innerHTML=`<details style="margin-top:4px"><summary style="cursor:pointer;font-weight:600">📈 历年同期对比 <span class="src">同「${md}」前后 ±2 天 · Valve 官方计数</span></summary>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px;flex-wrap:wrap">
+      <div>${rows}</div>
+      <div><div class="src">对比结论</div><div style="margin-top:4px;line-height:1.7">${cmp}</div>
+        <div class="src" style="margin-top:8px">口径说明：此处用 Valve 官方搜索接口逐日回填计数（category1=998 仅游戏），与库内采集口径相互独立；
+        窗口为「${md}」±2 天共 5 天的合计，仅统计翻页已穿过的完整日期。库内 2026-10 之前的历史来自 SteamSpy 全量扫描（仅含达到拥有者阈值的游戏），不适合直接作历年对比，故本卡不用库内数据。</div></div>
+    </div></details>`;
 }
 async function nrRenderCal(){
   const month=NR_STATE.month||new Date().toISOString().slice(0,7);
@@ -580,7 +642,7 @@ async function nrRenderCal(){
     }).join('');
     html+='</div>';
     $('nr-calendar').innerHTML=html;
-    document.querySelectorAll('.cal-nav').forEach(b=>b.onclick=()=>{
+    document.querySelectorAll('#nr-calendar .cal-nav').forEach(b=>b.onclick=()=>{
       NR_STATE.month=b.dataset.m;nrRenderCal();
     });
     // 年/月下拉：切换即重渲染
@@ -601,26 +663,49 @@ async function loadNewRel(days,keepDays){
     document.querySelectorAll('#nr-days button').forEach(x=>x.classList.remove('active'));
     b.classList.add('active');NR_STATE.days=+b.dataset.d;NR_STATE.date=null;loadNewRel(NR_STATE.days,true);
   });
-  $('nr-clear').onclick=()=>{NR_STATE.date=null;nrRenderCal();loadNewRel(NR_STATE.days,true);};
-  const q=NR_STATE.date?`date=${NR_STATE.date}`:`days=${NR_STATE.days}`;
+  // 筛选 toggle：自由多选；选中高亮；切换后重新加载
+  document.querySelectorAll('.nr-f').forEach(b=>{
+    b.style.opacity=NR_STATE.f.has(b.dataset.f)?'1':'.8';
+    b.style.borderColor=NR_STATE.f.has(b.dataset.f)?'var(--accent)':'';
+    b.onclick=()=>{const k=b.dataset.f;NR_STATE.f.has(k)?NR_STATE.f.delete(k):NR_STATE.f.add(k);loadNewRel(NR_STATE.days,true)};
+  });
+  $('nr-clear').onclick=()=>{NR_STATE.date=null;nrRenderCal();loadNewRel(NR_STATE.days,true)};
+  const fq=NR_STATE.f.size?`&f=${[...NR_STATE.f].join(',')}`:'';
+  const q=NR_STATE.date?`date=${NR_STATE.date}${fq}`:`days=${NR_STATE.days}${fq}`;
   try{
     const j=await (await fetch(`/game/api/new-releases?${q}`)).json();
     if(!j.ok){$('nr-body').innerHTML=j.msg;return}
     nrRenderCal();
+    nrRenderYoy(j.yoy);
     $('nr-clear').style.display=NR_STATE.date?'inline':'none';
-    if(!j.by_day.length){$('nr-body').innerHTML=`<div class="empty-tip">${NR_STATE.date?NR_STATE.date+' 无新发售记录':'窗口内无新发售'}</div>`;return}
-    $('nr-body').innerHTML=j.by_day.map(d=>{
+    // 筛选后计数提示 + 采集覆盖率（仅 Valve 第一页覆盖到锚定日时才有）
+    const tot=(j.by_day||[]).reduce((s,d)=>s+d.count,0);
+    $('nr-f-count').textContent=NR_STATE.f.size?`筛选后 ${tot} 款`:'';
+    let cov='';
+    if(j.coverage&&j.coverage.valve_count){
+      const c=j.coverage, pct=c.db_count&&c.valve_count?Math.round(c.db_count/c.valve_count*100):0;
+      const complete=c.complete?'计数完整':'第一页未翻完，Valve 侧可能更多';
+      cov=`<div class="src" style="margin:2px 0 6px">🔎 采集覆盖自检（${c.date}）：库内 ${c.db_count} / Valve 官方 ${c.valve_count}（${complete}）${pct?` = ${pct}%`:''}</div>`;
+    }
+    if(!j.by_day.length){$('nr-body').innerHTML=cov+`<div class="empty-tip">${NR_STATE.date?NR_STATE.date+' 无新发售记录':'窗口内无新发售'}</div>`;return}
+    $('nr-body').innerHTML=cov+j.by_day.map(d=>{
       const today=new Date().toISOString().slice(0,10);
       const isToday=d.date===today;
-      const rows=d.games.map(g=>`<tr>
+      const rows=d.games.map(g=>{
+        const rev=g.reviews?`${g.reviews} 评`:'—';
+        const us=g.userscore!=null?`${g.userscore}% 好评`:'—';
+        const gl=(g.genres||[]); const fk=NR_STATE.f.has('indie')?'Indie':null;
+        const gs=(fk&&gl.includes(fk)&&!gl.slice(0,3).includes(fk))?[fk,...gl.slice(0,2)]:gl.slice(0,3);
+        return `<tr>
         <td><div class="name-cell"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${g.game_id}/header.jpg" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
           <div>${platBadge('steam')}<div class="gname" onclick="openGame('steam','${g.game_id}')">${nameHtml(g)}</div><div class="gsub">${esc(g.developer||'')}</div></div></div></td>
         <td class="num-r">${g.price_usd!=null?(g.price_usd===0?'免费':'$'+g.price_usd):'—'}</td>
-        <td>${(g.genres||[]).slice(0,3).map(x=>`<span class="pill">${esc(x)}</span>`).join('')||'—'}</td>
+        <td class="num-r" title="Steam 商店页评论数 / 好评率（userscore=0 为无评分，已排除）"><span style="font-variant-numeric:tabular-nums">${rev}</span><br><span class="src">${us}</span></td>
+        <td>${gs.map(x=>`<span class="pill${x===fk?' new':''}">${esc(x)}</span>`).join('')||'—'}</td>
         <td><a href="https://store.steampowered.com/app/${g.game_id}" target="_blank">商店页 ↗</a></td>
-      </tr>`).join('');
+      </tr>`}).join('');
       return `<h3 style="margin:14px 0 8px">${d.date} ${isToday?'<span class="pill new">今天</span>':''}${NR_STATE.date?' <span class="pill hot">日历筛选中</span>':''} <span class="src">${d.count} 款</span></h3>
-        <table><tr><th>游戏</th><th class="num-r">价格</th><th>类型</th><th>链接</th></tr>${rows}</table>`;
+        <table><tr><th>游戏</th><th class="num-r">价格</th><th class="num-r">口碑</th><th>类型</th><th>链接</th></tr>${rows}</table>`;
     }).join('');
   }catch(e){$('nr-body').innerHTML='<div class="empty-tip">加载失败</div>'}
 }
