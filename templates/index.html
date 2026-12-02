@@ -56,6 +56,7 @@ h3 .gcn{font-size:15px}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;border:1px solid var(--border);color:var(--muted);margin:1px 2px}
 .pill.hot{border-color:#f8514966;color:var(--hot)}
 .pill.new{border-color:#3fb95066;color:var(--up);background:#3fb95011}
+.pill.ai{border-color:#a371f766;color:#a371f7;background:#a371f711;font-weight:600}
 .nr-sort{background:none;border:1px solid var(--border);color:var(--muted);cursor:pointer;padding:0 5px;font-size:11px;border-radius:4px;opacity:.9;margin-left:3px;line-height:1.3}
 .nr-sort:hover{opacity:1;color:var(--accent);border-color:var(--accent)}
 .nr-sort.active{color:var(--accent)!important;font-weight:700;opacity:1;border-color:var(--accent)}
@@ -248,8 +249,12 @@ h3 .gcn{font-size:15px}
       <button class="cal-nav nr-f" data-f="free" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="价格 = $0">免费</button>
       <button class="cal-nav nr-f" data-f="indie" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="类型自标含 Indie">独立</button>
       <button class="cal-nav nr-f" data-f="untagged" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="无类型字段（通常为小体量/未填元数据）">无类型</button>
+      <span class="src" style="margin:0 2px 0 6px">|</span>
+      <button class="cal-nav nr-f" data-f="ai" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px;border-color:#a371f766;color:#a371f7" title="Steam 官方「AI 生成内容披露」：开发者已在商店页声明使用生成式 AI（Valve 2024-01 起强制）">🤖 AI 披露</button>
+      <button class="cal-nav nr-f" data-f="noai" style="cursor:pointer;white-space:nowrap;width:auto;padding:4px 10px" title="已抓取商店页确认「无」AI 披露（未抓取的不计入）">无 AI 披露</button>
       <span class="src" id="nr-f-count" style="margin-left:6px"></span>
     </div>
+    <div class="src" id="nr-ai-cov" style="margin:0 0 4px"></div>
     <div id="nr-body"><div class="loading">加载中…</div></div>
   </div>
 </div>
@@ -668,10 +673,13 @@ async function loadNewRel(days,keepDays){
     document.querySelectorAll('#nr-days button').forEach(x=>x.classList.remove('active'));
     b.classList.add('active');NR_STATE.days=+b.dataset.d;NR_STATE.date=null;loadNewRel(NR_STATE.days,true);
   });
-  // 筛选 toggle：自由多选；选中高亮；切换后重新加载
+  // 筛选 toggle：自由多选；选中高亮（AI 披露用紫色，其余用主题色）；切换后重新加载
   document.querySelectorAll('.nr-f').forEach(b=>{
-    b.style.opacity=NR_STATE.f.has(b.dataset.f)?'1':'.8';
-    b.style.borderColor=NR_STATE.f.has(b.dataset.f)?'var(--accent)':'';
+    const on=NR_STATE.f.has(b.dataset.f);
+    b.dataset.baseBorder=b.dataset.baseBorder||getComputedStyle(b).borderColor;
+    b.style.opacity=on?'1':'.8';
+    b.style.borderColor=on?(b.dataset.f==='ai'?'#a371f7':'var(--accent)'):b.dataset.baseBorder;
+    b.style.fontWeight=on?'600':'';
     b.onclick=()=>{const k=b.dataset.f;NR_STATE.f.has(k)?NR_STATE.f.delete(k):NR_STATE.f.add(k);loadNewRel(NR_STATE.days,true)};
   });
   $('nr-clear').onclick=()=>{NR_STATE.date=null;nrRenderCal();loadNewRel(NR_STATE.days,true)};
@@ -693,6 +701,13 @@ async function loadNewRel(days,keepDays){
       cov=`<div class="src" style="margin:2px 0 6px">🔎 采集覆盖自检（${c.date}）：库内 ${c.db_count} / Valve 官方 ${c.valve_count}（${complete}）${pct?` = ${pct}%`:''}</div>`;
     }
     NR_DATA={by_day:j.by_day,cov};
+    // AI 披露覆盖提示：有未抓取的游戏时明示，避免把「没标签」误读为「无 AI」
+    const allG=(j.by_day||[]).flatMap(x=>x.games);
+    const aiHas=allG.filter(g=>g.ai&&g.ai.flag===1).length, aiNone=allG.filter(g=>g.ai&&g.ai.flag===0).length, aiUnk=allG.length-aiHas-aiNone;
+    const covEl=document.querySelector('#nr-ai-cov');
+    if(covEl){
+      covEl.innerHTML=allG.length?`🤖 AI 披露：<b style="color:#a371f7">${aiHas}</b> 款有官方披露 · ${aiNone} 款已确认无${aiUnk?` · <span class="src">${aiUnk} 款商店页待抓取（无标签≠无 AI）</span>`:''}`:'';
+    }
     nrRenderList();
   }catch(e){$('nr-body').innerHTML='<div class="empty-tip">加载失败</div>'}
 }
@@ -718,7 +733,8 @@ function nrRenderList(){
       return S.dir==='asc'?va-vb:vb-va;
     });
     return {...d,games:gs};
-  });
+  }).filter(d=>d.games.length>0);   // 筛选后为 0 款的日期不渲染空表
+  if(!sorted.length){$('nr-body').innerHTML=cov+`<div class="empty-tip">当前筛选条件下无游戏（${NR_STATE.f.size?'已选 '+NR_STATE.f.size+' 项筛选':''}）</div>`;return}
   const arrow=k=>S&&S.k===k?(S.dir==='desc'?'▼':'▲'):'⇅';
   const sbtn=(k,t)=>`<button class="nr-sort${S&&S.k===k?' active':''}" data-k="${k}" title="${t}">${arrow(k)}</button>`;
   $('nr-body').innerHTML=cov+sorted.map(d=>{
@@ -730,15 +746,25 @@ function nrRenderList(){
         const us=g.userscore!=null?`${g.userscore}% 好评`:'—';
         const gl=(g.genres||[]); const fk=NR_STATE.f.has('indie')?'Indie':null;
         const gs=(fk&&gl.includes(fk)&&!gl.slice(0,3).includes(fk))?[fk,...gl.slice(0,2)]:gl.slice(0,3);
+        // 🤖 AI 披露标签：仅 Valve 官方披露块存在时显示；hover 显示开发者原文
+        let aiTag='';
+        if(g.ai&&g.ai.flag===1){
+          const k=(g.ai.kinds||[]);
+          const ktxt=k.length?`（${k.map(x=>x==='live'?'游玩中生成':'发售前生成').join('+')}，文本推断）`:'';
+          const t=(g.ai.third||'').replace(/Connects to 3rd-Party Service for AI Content Generation:\s*/,'').trim();
+          const tip=esc(`Steam 官方 AI 生成内容披露${ktxt}\n\n${(g.ai.desc||'').slice(0,400)}${(g.ai.desc||'').length>400?'…':''}${t?`\n\n第三方 AI 服务：${t.slice(0,120)}`:''}`).replace(/\n/g,'&#10;');
+          aiTag=`<span class="pill ai" title="${tip}" style="cursor:help">🤖 AI${k.includes('live')?'·实时':''}</span>`;
+        }
         return `<tr>
         <td><div class="name-cell"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${g.game_id}/header.jpg" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
-          <div>${platBadge('steam')}<div class="gname" onclick="openGame('steam','${g.game_id}')">${nameHtml(g)}</div><div class="gsub">${esc(g.developer||'')}</div></div></div></td>
+          <div>${platBadge('steam')}${aiTag}<div class="gname" onclick="openGame('steam','${g.game_id}')">${nameHtml(g)}</div><div class="gsub">${esc(g.developer||'')}</div></div></div></td>
         <td class="num-r">${g.price_usd!=null?(g.price_usd===0?'免费':'$'+g.price_usd):'—'}</td>
         <td class="num-r" title="Steam 商店页评论数 / 好评率（userscore=0 为无评分，已排除）"><span style="font-variant-numeric:tabular-nums">${rev}</span><br><span class="src">${us}</span></td>
         <td>${gs.map(x=>`<span class="pill${x===fk?' new':''}">${esc(x)}</span>`).join('')||'—'}</td>
         <td><a href="https://store.steampowered.com/app/${g.game_id}" target="_blank">商店页 ↗</a></td>
       </tr>`}).join('');
-      return `<h3 style="margin:14px 0 8px">${d.date} ${isToday?'<span class="pill new">今天</span>':''}${NR_STATE.date?' <span class="pill hot">日历筛选中</span>':''} <span class="src">${d.count} 款</span>${sortNote}</h3>
+      const cntTxt=NR_STATE.f.size?`筛选后 ${d.games.length} / ${d.count} 款`:`${d.count} 款`;
+    return `<h3 style="margin:14px 0 8px">${d.date} ${isToday?'<span class="pill new">今天</span>':''}${NR_STATE.date?' <span class="pill hot">日历筛选中</span>':''} <span class="src">${cntTxt}</span>${sortNote}</h3>
         <table><tr><th>游戏${sbtn('name','按名称排序')}</th><th class="num-r">价格${sbtn('price','按价格排序')}</th><th class="num-r">口碑${sbtn('reviews','按评论数排序')}<br><span class="src" style="font-weight:400">好评率${sbtn('userscore','按好评率排序')}</span></th><th>类型</th><th>链接</th></tr>${rows}</table>`;
     }).join('');
   // 表头排序按钮：三态循环 desc → asc → 取消（首次点击按该列最有用的方向：数值列先降序，名称先升序）

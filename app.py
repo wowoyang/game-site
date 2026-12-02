@@ -187,6 +187,15 @@ def api_new_releases():
                 FROM games WHERE platform='steam' AND release_date IN ({qmarks})""",
             rdates).fetchall()
     byday = defaultdict(list)
+    # AI 披露（Valve 官方 #game_area_content_descriptors；steam_ai_disclosure 表，可能尚未抓到该游戏 → ai=null）
+    ai_rows = {}
+    try:
+        for gid_, flag_, desc_, third_, kinds_ in con.execute(
+                "SELECT game_id, ai_disclosure, ai_desc, ai_third_party, ai_kinds FROM steam_ai_disclosure"):
+            # games.game_id 为 TEXT，steam_ai_disclosure.game_id 为 INTEGER → 统一用 str 做 key
+            ai_rows[str(gid_)] = {"flag": flag_, "desc": desc_, "third": third_, "kinds": jload(kinds_, []) if kinds_ else []}
+    except Exception:
+        pass
     for r in rows:
         try:
             d = dt.datetime.strptime(r["release_date"], "%b %d, %Y").date()
@@ -197,18 +206,21 @@ def api_new_releases():
         pos, neg = meta.get("positive") or 0, meta.get("negative") or 0
         reviews = pos + neg
         us = meta.get("userscore") or 0
+        ai = ai_rows.get(r["game_id"])
         byday[d.isoformat()].append({
             "game_id": r["game_id"], "name": r["name"], "name_cn": r["name_cn"],
             "developer": r["developer"], "genres": jload(r["genres"], []),
             "price_usd": meta.get("price_usd"),
             "reviews": reviews if reviews > 0 else None,
             "userscore": us if us > 0 else None,
+            # ai: null=未抓取  {flag:0}=已确认无披露  {flag:1,...}=有披露（desc 原文/third 第三方/kinds 推断）
+            "ai": ({"flag": ai["flag"], "desc": ai["desc"], "third": ai["third"], "kinds": ai["kinds"]} if ai else None),
             "source": "Steam官方搜索接口",
         })
     # ---- 筛选（多选 toggle 自由组合；每项都是真实观测字段，不做评分推算）----
     #  reviewed=有商店评论  rated=有 Steam 好评率  paid=付费  free=免费  indie=自标 Indie  untagged=无类型(小体量)
     f = set((request.args.get("f") or "").split(","))
-    f = {x for x in f if x in ("reviewed", "rated", "paid", "free", "indie", "untagged")}
+    f = {x for x in f if x in ("reviewed", "rated", "paid", "free", "indie", "untagged", "ai", "noai")}
     def keep(g):
         if "reviewed" in f and not g["reviews"]: return False
         if "rated" in f and not g["userscore"]: return False
@@ -216,6 +228,9 @@ def api_new_releases():
         if "free" in f and g["price_usd"] != 0: return False
         if "indie" in f and "Indie" not in (g["genres"] or []): return False
         if "untagged" in f and (g["genres"] or []): return False
+        # ai=有官方 AI 披露；noai=已抓取确认无披露（未抓取的不算 noai，避免把「未知」当「无」）
+        if "ai" in f and not (g["ai"] and g["ai"]["flag"] == 1): return False
+        if "noai" in f and not (g["ai"] and g["ai"]["flag"] == 0): return False
         return True
     for k in byday: byday[k] = [g for g in byday[k] if keep(g)]
     # ---- 历年同期横向对比 ----

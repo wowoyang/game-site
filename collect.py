@@ -27,7 +27,7 @@ import ssl
 import time
 import urllib.request
 import urllib.error
-from datetime import datetime
+from datetime import datetime, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "games.db")
@@ -135,6 +135,18 @@ CREATE TABLE IF NOT EXISTS valve_daily_counts (
     fetched_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_valve_daily_date ON valve_daily_counts(date);
+-- Steam 官方「AI 生成内容披露」：商店页 #game_area_content_descriptors 块（Valve 2024-01 起强制）。
+-- ai_disclosure=1 为官方结构化标志；ai_desc 为开发者原文；ai_third_party 为官方「连接第三方 AI 服务」行。
+-- ai_kinds 是对 ai_desc 的文本分类推断（live=游玩中生成 / pre=发售前生成），非官方字段，展示时标注「推断」。
+CREATE TABLE IF NOT EXISTS steam_ai_disclosure (
+    game_id INTEGER PRIMARY KEY,
+    ai_disclosure INTEGER NOT NULL,      -- 1=有披露块 0=已抓取确认无（避免重复抓取）
+    ai_desc TEXT,                        -- 开发者披露原文（英文，开发者只提交一次）
+    ai_third_party TEXT,                 -- 官方「连接第三方服务」行（含服务商名），无则 NULL
+    ai_kinds TEXT,                       -- 推断：JSON ["live","pre"]；仅 ai_disclosure=1 时有
+    fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_disclosure_flag ON steam_ai_disclosure(ai_disclosure);
 """
 
 # 老库迁移：幂等加列
@@ -1044,14 +1056,24 @@ def collect_new_releases(con, date, days=10, max_pages=30):
         j = json.loads(urllib.request.urlopen(req, timeout=20).read())
         html = j.get("results_html", "")
         items = []
-        for blk in html.split('search_result_row'):
-            m_id = re.search(r'data-ds-appid="(\d+)"', blk)
-            if not m_id:
-                continue
-            m_name = re.search(r'class="title">\s*([^<]+)', blk)
-            m_date = re.search(r'responsive_secondrow">\s*([A-Z][a-z]{2} \d{1,2}, \d{4})', blk)
-            coming = 'Coming soon' in blk
-            items.append((m_id.group(1), (m_name.group(1) if m_name else '').strip(),
+        # ⚠️ 2026-12-02 修复 appid 错位 bug：旧法 split('search_result_row') 使每块的开头是 class="...search_result_row..."
+        # 而该 <a> 锚的 data-ds-appid/href 落在「上一块」的尾部 → 每款游戏拿到的是「下一款」的 appid（名称/日期正确，
+        # 但 appid/价格/类型/开发商全错，富化后整个商店页对不上）。正确法：按 <a 锚拆分，appid 从 href 或锚属性取，
+        # 且必须与胶囊图 appid 一致才可信。
+        for a in re.findall(r'<a\b[^>]*\bsearch_result_row\b[^>]*>.*?</a>', html, re.S):
+            m_href = re.search(r'href="[^"]*/(?:app|bundle|package)/(\d+)/', a)
+            m_ds = re.search(r'data-ds-appid="(\d+)', a)
+            m_cap = re.search(r'/store_item_assets/steam/apps/(\d+)/', a)
+            aid = (m_ds or m_href)
+            if not aid: continue
+            aid = aid.group(1)
+            cap = m_cap.group(1) if m_cap else None
+            # 自检：胶囊图 appid 必须等于 data-ds-appid（不一致=包体/拆分错位，丢弃不写）
+            if cap and cap != aid: continue
+            m_name = re.search(r'class="title">\s*([^<]+)', a)
+            m_date = re.search(r'responsive_secondrow">\s*([A-Z][a-z]{2} \d{1,2}, \d{4})', a)
+            coming = 'Coming soon' in a
+            items.append((aid, (m_name.group(1) if m_name else '').strip(),
                           m_date.group(1) if m_date else None, coming))
         return items
 
@@ -1168,6 +1190,105 @@ def collect_valve_daily(con, date, backfill_days=0, max_pages=40):
     con.commit()
     log(f"valve_daily: 写入 {written} 天（{min(counts)} ~ {max(counts)}），floor={floor}")
     return written
+
+
+def collect_steam_ai_disclosure(con, date, days=14, max_games=600):
+    """Steam 官方 AI 生成内容披露 → steam_ai_disclosure。
+    源：商店页 #game_area_content_descriptors（Valve 2024-01 起对所有新上架强制；老游戏若后来补充也会有）。
+    只抓「未抓取过」的近期发售游戏（默认 14 天内，上限 max_games），幂等。
+    用商店页 HTML 而非 appdetails：后者被富化任务长期占配额(429)，商店页未限速且字段更全（含第三方服务行）。
+    真实观测：ai_disclosure / ai_desc / ai_third_party 为官方内容；ai_kinds 为文本推断，单独存放。"""
+    import urllib.request as _u, gzip as _gz, re as _re
+    UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9", "Accept-Encoding": "gzip", "Cookie": "birthtime=0; wants_mature_content=1"}
+    MON = {m: i + 1 for i, m in enumerate(
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+    today_ = datetime.now().date()
+    cutoff = today_ - timedelta(days=days)
+    have = {str(r[0]) for r in con.execute("SELECT game_id FROM steam_ai_disclosure")}
+    todo = []
+    seen = set()
+    for (gid, rd) in con.execute(
+            "SELECT game_id, release_date FROM games WHERE platform='steam' AND release_date IS NOT NULL "
+            "AND release_date NOT LIKE 'To be%' AND release_date NOT LIKE 'soon%' AND release_date NOT LIKE '%2027%' AND release_date NOT LIKE '%2028%' AND release_date NOT LIKE '%2029%'"):
+        m = _re.match(r"([A-Z][a-z]{2}) (\d{1,2}),? (\d{4})", rd or "")
+        if not m: continue
+        try:
+            dd = datetime(int(m.group(3)), MON[m.group(1)], int(m.group(2))).date()
+        except ValueError:
+            continue
+        if dd < cutoff or dd > today_: continue
+        if gid in have or gid in seen: continue
+        seen.add(gid); todo.append((gid, dd))
+    todo.sort(key=lambda x: -x[1].toordinal())   # 最新发售优先
+    todo = todo[:max_games]
+    if not todo:
+        log("ai_disclosure: 无待抓游戏"); return 0
+    log(f"ai_disclosure: 待抓 {len(todo)} 款（近 {days} 天，未抓过）")
+
+    def fetch(gid):
+        for attempt in range(3):
+            try:
+                r = _u.urlopen(_u.Request(f"https://store.steampowered.com/app/{gid}/?l=english&cc=us", headers=UA), timeout=25)
+                b = r.read()
+                if r.headers.get("Content-Encoding") == "gzip": b = _gz.decompress(b)
+                return b.decode("utf-8", "replace"), r.status
+            except Exception as e:
+                if "429" in str(e): time.sleep(8 * (attempt + 1)); continue
+                return None, str(e)[:40]
+        return None, "429x3"
+
+    def parse(h):
+        i = h.find('id="game_area_content_descriptors"')
+        if i < 0: return 0, None, None, None
+        seg = h[i:i + 8000]
+        j = seg.find("game_page_autocollapse sys_req")
+        if j > 0: seg = seg[:j]
+        m = _re.search(r"<p><i>(.*?)</i>\s*</p>", seg, _re.S)
+        desc = m.group(1) if m else ""
+        desc = _re.sub(r"<br\s*/?>", "\n", desc); desc = _re.sub(r"<[^>]+>", "", desc)
+        desc = _re.sub(r"[ \t\r]+", " ", desc).strip() or None
+        t = _re.search(r"Connects to 3rd-Party Service for AI Content Generation:.*?(?:</p>|$)", seg, _re.S)
+        third = None
+        if t:
+            third = _re.sub(r"<[^>]+>", " ", t.group(0)); third = _re.sub(r"\s+", " ", third).strip() or None
+        # 文本分类推断（非官方字段）：live=游玩中生成；pre=发售前生成
+        dl = (desc or "").lower()
+        kinds = []
+        if _re.search(r"during (game\s*)?play|live[- ]generated|in real[- ]?time|at runtime|generated (?:during|while|as you)", dl):
+            kinds.append("live")
+        if _re.search(r"prior to release|before release|ships? with|pre[- ]?generated|fixed content|during development|(?:created|made|produced|generated) (?:with|using|via)|used .*? to (?:help )?(?:create|generate)", dl):
+            kinds.append("pre")
+        return 1, desc, third, json.dumps(kinds) if kinds else None
+
+    n_has = n_no = n_err = 0
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for idx, (gid, dd) in enumerate(todo, 1):
+        h, st = fetch(gid)
+        if h is None:
+            n_err += 1
+            if n_err >= 15: log("ai_disclosure: 连续错误过多，中止"); break
+            continue
+        n_err = 0
+        if len(h) < 2000:           # 下架/年龄墙/区域限制等 → 不写，下次再试
+            continue
+        flag, desc, third, kinds = parse(h)
+        try:
+            gid_i = int(gid)
+        except (TypeError, ValueError):
+            continue
+        con.execute("INSERT INTO steam_ai_disclosure (game_id,ai_disclosure,ai_desc,ai_third_party,ai_kinds,fetched_at) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(game_id) DO UPDATE SET ai_disclosure=excluded.ai_disclosure, ai_desc=excluded.ai_desc, "
+                    "ai_third_party=excluded.ai_third_party, ai_kinds=excluded.ai_kinds, fetched_at=excluded.fetched_at",
+                    (gid_i, flag, desc, third, kinds, now))
+        if flag: n_has += 1
+        else: n_no += 1
+        if idx % 20 == 0:
+            con.commit(); log(f"  ai_disclosure {idx}/{len(todo)}  有披露 {n_has} / 无 {n_no}")
+        time.sleep(1.5)
+    con.commit()
+    log(f"ai_disclosure 完成: 抓 {n_has + n_no} 款，有 AI 披露 {n_has}（{round(n_has / max(1, n_has + n_no) * 100)}%）")
+    return n_has
 
 
 def collect_steam_events(con, date):
@@ -1427,7 +1548,7 @@ def main():
     con.commit()
 
     for fn in (collect_steam, collect_steam_universe, collect_new_releases,
-               collect_valve_daily,
+               collect_valve_daily, collect_steam_ai_disclosure,
                collect_roblox, collect_epic, collect_taptap, collect_insights,
                collect_steam_events, collect_wx_minigame_news,
                collect_wx_minigame_cases, collect_wx_minigame_docs):
@@ -1453,6 +1574,14 @@ if __name__ == "__main__":
         n = int(_sys.argv[i + 1]) if i + 1 < len(_sys.argv) and _sys.argv[i + 1].isdigit() else 365
         _con = ensure_db()
         collect_valve_daily(_con, today(), backfill_days=n, max_pages=10_000)
+        _con.close()
+    # 一次性回填 AI 披露：python3 collect.py --ai-backfill [days] [max_games]
+    elif "--ai-backfill" in _sys.argv:
+        i = _sys.argv.index("--ai-backfill")
+        a = _sys.argv[i + 1:]; d = int(a[0]) if a and a[0].isdigit() else 60
+        g = int(a[1]) if len(a) > 1 and a[1].isdigit() else 3000
+        _con = ensure_db()
+        collect_steam_ai_disclosure(_con, today(), days=d, max_games=g)
         _con.close()
     else:
         main()
