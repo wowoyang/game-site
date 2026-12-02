@@ -103,6 +103,27 @@ h3 .gcn{font-size:15px}
 .legend-note{font-size:12px;color:var(--dim);margin-top:8px}
 .legend-note b{color:var(--muted)}
 .empty-tip{color:var(--muted);text-align:center;padding:30px 0;font-size:13px}
+/* 预发售时间表：日历视图（整月，每格列出当日游戏名；与热力月历不同，格子更高） */
+.uc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.uc-grid.cal-head div{text-align:center;font-size:11px;color:var(--dim);padding:2px 0}
+.uc-day{position:relative;min-height:96px;border:1px solid var(--border);border-radius:8px;padding:18px 4px 4px 4px;
+  display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.uc-day.dim{opacity:.35}
+.uc-day.today{border-color:var(--accent);border-width:2px}
+.uc-day.past{background:var(--bg3)}
+.uc-day .d{position:absolute;top:3px;left:6px;font-size:11px;font-weight:600;opacity:.85}
+.uc-day .cnt{position:absolute;top:3px;right:5px;font-size:10px;color:var(--dim)}
+.uc-item{font-size:11px;line-height:1.25;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  padding:1px 3px;border-radius:4px;cursor:pointer;text-decoration:none;display:block}
+.uc-item:hover{background:#1f6feb33;color:var(--accent)}
+.uc-item.hot{color:var(--accent)}
+.uc-more{font-size:10px;color:var(--dim);padding:1px 3px;cursor:pointer}
+.uc-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:6px 0}
+.uc-count{font-size:12px;color:var(--muted);font-weight:600;margin-right:8px}
+.days-left{display:inline-block;min-width:44px;text-align:center;font-size:11px;padding:1px 6px;border-radius:10px;border:1px solid var(--border);color:var(--muted)}
+.days-left.soon{border-color:#f0883e88;color:#f0883e}
+.days-left.today{border-color:var(--accent);color:var(--accent);font-weight:700}
+.days-left.past{opacity:.6}
 .sim-item{display:inline-flex;align-items:center;gap:6px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:4px 10px;margin:3px;cursor:pointer;font-size:12.5px}
 .sim-item:hover{border-color:var(--accent);color:var(--accent)}
 .sim-item .j{color:var(--dim);font-size:11px}
@@ -231,11 +252,23 @@ h3 .gcn{font-size:15px}
 <!-- ================= 新发售 ================= -->
 <div class="view" id="view-newrel">
   <div class="card" style="grid-column:1/-1">
-    <h2>🆕 Steam 每日新发售 <span class="src">Steam官方搜索接口（Released_DESC）· 每日 8:05 采集</span>
-      <span class="seg" id="nr-days" style="margin-left:8px">
+    <!-- 顶部：已发售 / 预发售时间表 两页签 -->
+    <div class="filter-row" style="margin-bottom:8px">
+      <h2 style="margin:0;display:inline-block">🆕 Steam 新发售 &amp; 预发售</h2>
+      <span class="seg" id="nr-tab" style="margin-left:12px">
+        <button data-t="released" class="active">📅 已发售</button>
+        <button data-t="upcoming">🕐 预发售时间表</button>
+      </span>
+    </div>
+
+    <!-- ===== 页签 1：已发售（原有内容） ===== -->
+    <div id="nr-panel-released">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="src">Steam官方搜索接口（Released_DESC）· 每日 8:05 采集</span>
+      <span class="seg" id="nr-days">
         <button data-d="3" class="active">3天</button><button data-d="7">7天</button><button data-d="14">14天</button>
       </span>
-    </h2>
+    </div>
     <div id="nr-calendar"></div>
     <div class="src" id="nr-cal-tip" style="margin:6px 0">背景色越深=当日新发售越多（真实观测）· 点击某天筛选该日 · 再点取消<span id="nr-clear" style="display:none;margin-left:10px;cursor:pointer;color:var(--accent)">✕ 清除筛选</span></div>
     <!-- 历年同期横向对比（Valve 官方逐日计数，独立于库内采集口径）-->
@@ -256,6 +289,27 @@ h3 .gcn{font-size:15px}
     </div>
     <div class="src" id="nr-ai-cov" style="margin:0 0 4px"></div>
     <div id="nr-body"><div class="loading">加载中…</div></div>
+    </div><!-- /nr-panel-released -->
+
+    <!-- ===== 页签 2：预发售时间表（Valve popularcomingsoon；列表/日历双视图） ===== -->
+    <div id="nr-panel-upcoming" style="display:none">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 6px">
+        <span class="seg" id="uc-view">
+          <button data-v="list" class="active">☰ 列表</button>
+          <button data-v="cal">🗓 日历</button>
+        </span>
+        <span class="uc-count" id="uc-count"></span>
+        <span class="src" id="uc-fetched"></span>
+      </div>
+      <div class="uc-legend">
+        <span><span class="days-left soon">3 天</span> ≤7 天内发售</span>
+        <span><span class="days-left today">今天</span> 当日发售</span>
+        <span>蓝色名称 = Steam 热度序前 500（popularcomingsoon 默认序）</span>
+        <span>日期为 Valve 商店页标示的<b>计划发售日</b>，开发者可随时改期；「Q1 2027」「2026」等模糊文案按原样列出，不推断具体日</span>
+      </div>
+      <div id="uc-cal-nav"></div>
+      <div id="uc-body"><div class="loading">加载中…</div></div>
+    </div><!-- /nr-panel-upcoming -->
   </div>
 </div>
 
@@ -778,6 +832,135 @@ function nrRenderList(){
     };
   });
 }
+
+/* ============ 预发售时间表（Valve popularcomingsoon；列表/日历双视图） ============ */
+let UC_DATA=null;                                     // 最近一次 API 结果（items 按日期升序 / vague / cal）
+const UC_STATE={view:'list',month:null,date:null,more:{}};   // date=日历点击筛选；more[date]=展开全部
+function ucDaysLeft(d){
+  const t=UC_DATA.today, dl=(new Date(d)-new Date(t))/86400000;
+  const cls=dl<0?'past':dl===0?'today':dl<=7?'soon':'';
+  const txt=dl<0?`已到期 ${-dl} 天`:dl===0?'今天发售':dl===1?'明天':`还有 ${dl} 天`;
+  return `<span class="days-left ${cls}">${txt}</span>`;
+}
+async function ucLoad(){
+  $('uc-body').innerHTML='<div class="loading">加载中…</div>';
+  try{
+    const q=UC_STATE.view==='cal'&&UC_STATE.month?`?month=${UC_STATE.month}`:'';
+    const j=await (await fetch(`/game/api/upcoming${q}`)).json();
+    if(!j.ok){$('uc-body').innerHTML=j.msg||'无数据';return}
+    UC_DATA=j;
+    const nDated=j.items.length, nVague=Object.values(j.vague).reduce((a,b)=>a+b.length,0);
+    $('uc-count').textContent=`明确日期 ${nDated} 款 · 模糊日期 ${nVague} 款`;
+    $('uc-fetched').textContent=j.fetched_at?`抓取于 ${j.fetched_at} · ${j.source}`:'';
+    if(UC_STATE.view==='cal')ucRenderCal();else ucRenderList();
+  }catch(e){$('uc-body').innerHTML='<div class="empty-tip">加载失败</div>'}
+}
+function ucAiTag(g){
+  if(!g.ai||g.ai.flag!==1)return '';
+  const tip=esc(`Steam 官方 AI 生成内容披露\n\n${(g.ai.desc||'').slice(0,400)}`).replace(/\n/g,'&#10;');
+  return `<span class="pill ai" title="${tip}" style="cursor:help">🤖 AI</span>`;
+}
+function ucItem(g,withDate){
+  const hot=g.rank_pop&&g.rank_pop<=500;
+  const nm=g.name_cn||g.name, en=g.name_cn?g.name:'';
+  return `<tr>
+    <td>${withDate?ucDaysLeft(g.release_date):''}</td>
+    <td><div class="name-cell"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${g.game_id}/header.jpg" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+      <div>${platBadge('steam')}${ucAiTag(g)}<div class="gname" onclick="openGame('steam','${g.game_id}')">${esc(nm)}${hot?' <span class="src" title="Steam 热度序第 '+g.rank_pop+' 名">🔥</span>':''}</div><div class="gsub">${en?esc(en)+' · ':''}${esc(g.developer||'')}</div></div></div></td>
+    <td>${(g.genres||[]).slice(0,3).map(x=>`<span class="pill">${esc(x)}</span>`).join('')||'<span class="src">未填类型</span>'}</td>
+    <td><a href="https://store.steampowered.com/app/${g.game_id}" target="_blank">商店页 ↗</a></td>
+  </tr>`;
+}
+function ucRenderList(){
+  const j=UC_DATA; if(!j)return;
+  let items=j.items.filter(g=>g.days_left>=-3);
+  // 按日期分组（已到期 1 组 + 每日 1 组）；日期组内热度优先
+  const byDay={};
+  items.forEach(g=>{(byDay[g.release_date]=byDay[g.release_date]||[]).push(g)});
+  const dates=Object.keys(byDay).sort();
+  const PER=8;   // 每日默认显示 8 款，超出折叠
+  let html='';
+  if(UC_STATE.date){
+    html+=`<div class="src" style="margin:6px 0">日历筛选：${UC_STATE.date} <span style="cursor:pointer;color:var(--accent)" onclick="UC_STATE.date=null;ucRenderList();ucRenderCal()">✕ 清除</span></div>`;
+  }
+  for(const d of dates){
+    if(UC_STATE.date&&d!==UC_STATE.date)continue;
+    const gs=byDay[d], open=!!UC_STATE.more[d];
+    const shown=open?gs:gs.slice(0,PER);
+    const wd='周'+'日一二三四五六'[new Date(d+'T00:00:00').getDay()];
+    html+=`<h3 style="margin:14px 0 8px">${d}（${wd}） ${ucDaysLeft(d)} <span class="src">${gs.length} 款计划发售</span></h3>
+      <table>${shown.map(g=>ucItem(g,false)).join('')}</table>
+      ${gs.length>PER?`<div class="uc-more" data-d="${d}">${open?'▲ 收起':`▼ 还有 ${gs.length-PER} 款`}</div>`:''}`;
+  }
+  // 模糊日期：按 Valve 原文案分组，热度序前 30
+  const vk=Object.keys(j.vague);
+  if(vk.length&&!UC_STATE.date){
+    html+=`<h3 style="margin:18px 0 6px">🗓 仅公布季度/年份 <span class="src">Valve 商店页未标具体日，按原文案列出（每组最多显示 30 款，热度序）</span></h3>`;
+    for(const k of vk){
+      const gs=j.vague[k];
+      html+=`<div style="margin:8px 0 4px"><b>${esc(k)}</b> <span class="src">${gs.length} 款</span></div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px">${gs.slice(0,30).map(g=>`<a class="uc-item${g.rank_pop&&g.rank_pop<=500?' hot':''}" style="display:inline-block;max-width:260px;background:var(--bg3);border:1px solid var(--border)" href="https://store.steampowered.com/app/${g.game_id}" target="_blank" title="${esc(g.name)}${g.rank_pop?' · 热度第 '+g.rank_pop+' 名':''}">${esc(g.name)}</a>`).join('')}${gs.length>30?`<span class="src" style="align-self:center">+${gs.length-30}</span>`:''}</div>`;
+    }
+  }
+  if(!html)html='<div class="empty-tip">当前范围无预发售游戏</div>';
+  $('uc-body').innerHTML=html;
+  document.querySelectorAll('#uc-body .uc-more').forEach(b=>b.onclick=()=>{UC_STATE.more[b.dataset.d]=!UC_STATE.more[b.dataset.d];ucRenderList()});
+}
+function ucRenderCal(){
+  const j=UC_DATA; if(!j)return;
+  const month=UC_STATE.month||j.today.slice(0,7);
+  const [y,m]=month.split('-').map(Number);
+  const first=new Date(y,m-1,1), start=new Date(first); start.setDate(start.getDate()-((first.getDay()+6)%7));  // 周一起
+  const weeks=6, cells=weeks*7;
+  const byDay={}; j.items.forEach(g=>{(byDay[g.release_date]=byDay[g.release_date]||[]).push(g)});
+  const prevM=m===1?`${y-1}-12`:`${y}-${String(m-1).padStart(2,'0')}`;
+  const nextM=m===12?`${y+1}-01`:`${y}-${String(m+1).padStart(2,'0')}`;
+  const mTotal=j.items.filter(g=>g.release_date.startsWith(month)).length;
+  const years=[...new Set([y-1,y,y+1])];
+  $('uc-cal-nav').innerHTML=`<div style="display:flex;align-items:center;gap:10px;margin:8px 0 6px;flex-wrap:wrap">
+      <button class="cal-nav" data-m="${prevM}">‹</button>
+      <select id="uc-year" class="cal-sel">${years.map(yy=>`<option value="${yy}"${yy===y?' selected':''}>${yy} 年</option>`).join('')}</select>
+      <select id="uc-month" class="cal-sel">${NR_MONTH_CN.map((cn,i)=>`<option value="${i+1}"${i+1===m?' selected':''}>${cn}</option>`).join('')}</select>
+      <button class="cal-nav" data-m="${nextM}">›</button>
+      <button class="cal-nav" style="width:auto;padding:0 8px" data-m="${j.today.slice(0,7)}">本月</button>
+      <span class="src">${month} 计划发售 ${mTotal} 款${UC_STATE.date?' · 已选 '+UC_STATE.date:''}</span></div>`;
+  document.querySelectorAll('#uc-cal-nav .cal-nav').forEach(b=>b.onclick=()=>{UC_STATE.month=b.dataset.m;UC_STATE.date=null;ucLoad()});
+  const onPick=()=>{UC_STATE.month=`${$('uc-year').value}-${String($('uc-month').value).padStart(2,'0')}`;UC_STATE.date=null;ucLoad()};
+  $('uc-year').onchange=onPick; $('uc-month').onchange=onPick;
+  const PER=5;   // 每格最多列 5 个名字
+  let html=`<div class="uc-grid cal-head">${['一','二','三','四','五','六','日'].map(w=>`<div>${w}</div>`).join('')}</div><div class="uc-grid">`;
+  for(let i=0;i<cells;i++){
+    const d=new Date(start); d.setDate(start.getDate()+i);
+    const iso=d.toISOString().slice(0,10);
+    const inM=d.getMonth()===m-1, isT=iso===j.today, sel=iso===UC_STATE.date, past=iso<j.today;
+    const gs=byDay[iso]||[], open=!!UC_STATE.more[iso], shown=open?gs:gs.slice(0,PER);
+    html+=`<div class="uc-day${inM?'':' dim'}${isT?' today':''}${past?' past':''}${sel?' sel':''}" data-date="${iso}">
+      <span class="d">${d.getDate()}</span><span class="cnt">${gs.length||''}</span>
+      ${shown.map(g=>`<a class="uc-item${g.rank_pop&&g.rank_pop<=500?' hot':''}" href="https://store.steampowered.com/app/${g.game_id}" target="_blank" title="${esc(g.name)}${g.name_cn?' · '+esc(g.name_cn):''}${g.developer?' · '+esc(g.developer):''}">${esc(g.name_cn||g.name)}</a>`).join('')}
+      ${gs.length>PER?`<span class="uc-more" data-d="${iso}">${open?'▲':`+${gs.length-PER}`}</span>`:''}
+      ${!gs.length&&inM?'<span class="src" style="font-size:10px;margin-top:auto">—</span>':''}
+    </div>`;
+  }
+  html+='</div>';
+  $('uc-body').innerHTML=(UC_STATE.date?`<div class="src" style="margin:6px 0">${UC_STATE.date}：<a style="cursor:pointer;color:var(--accent)" onclick="UC_STATE.date=null;ucRenderCal()">✕ 清除筛选</a></div>`:'')+
+    html+(UC_STATE.date&&byDay[UC_STATE.date]?`<h3 style="margin:12px 0 6px">${UC_STATE.date} 计划发售 ${byDay[UC_STATE.date].length} 款</h3><table>${byDay[UC_STATE.date].map(g=>ucItem(g,false)).join('')}</table>`:'');
+  document.querySelectorAll('#uc-body .uc-day').forEach(c=>c.onclick=e=>{
+    if(e.target.closest('a,.uc-more'))return;
+    const d=c.dataset.date; UC_STATE.date=UC_STATE.date===d?null:d; ucRenderCal();
+  });
+  document.querySelectorAll('#uc-body .uc-more').forEach(b=>b.onclick=e=>{e.stopPropagation();UC_STATE.more[b.dataset.d]=!UC_STATE.more[b.dataset.d];UC_STATE.view==='cal'?ucRenderCal():ucRenderList()});
+}
+// 页签 / 视图切换
+document.querySelectorAll('#nr-tab button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#nr-tab button').forEach(x=>x.classList.remove('active')); b.classList.add('active');
+  const up=b.dataset.t==='upcoming';
+  $('nr-panel-released').style.display=up?'none':''; $('nr-panel-upcoming').style.display=up?'':'none';
+  if(up&&!UC_DATA)ucLoad();
+});
+document.querySelectorAll('#uc-view button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#uc-view button').forEach(x=>x.classList.remove('active')); b.classList.add('active');
+  UC_STATE.view=b.dataset.v; UC_STATE.date=null; ucLoad();
+});
 
 /* ============ 详情弹窗 ============ */
 function closeModal(){$('modal').classList.remove('show');}

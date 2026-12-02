@@ -22,6 +22,7 @@
 import json
 import os
 import re
+import html
 import sqlite3
 import ssl
 import time
@@ -147,6 +148,23 @@ CREATE TABLE IF NOT EXISTS steam_ai_disclosure (
     fetched_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ai_disclosure_flag ON steam_ai_disclosure(ai_disclosure);
+
+-- Steam 预发售时间表（Valve 搜索 filter=popularcomingsoon&sort_by=Released_DESC：有明确/季度日期的未发售游戏，按日期升序）
+-- release_date: 能解析成具体日子的 ISO 日期（Dec 3, 2026 → 2026-12-03）；只有「2026」「Q1 2027」等模糊文案时为 NULL
+-- release_text: Valve 原始文案（真值，不推断）
+-- 每日全量重抓（~18 页 ×100 行），is_live=本次抓到的；上次有本次无 = 已发售/下架/改期，保留 last_seen 供排查
+CREATE TABLE IF NOT EXISTS steam_upcoming (
+    game_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    release_date TEXT,                   -- ISO YYYY-MM-DD 或 NULL（模糊日期）
+    release_text TEXT NOT NULL,          -- Valve 原文：'Dec 3, 2026' / 'Q1 2027' / '2026' / 'Coming soon'
+    first_seen TEXT,
+    last_seen TEXT,
+    is_live INTEGER NOT NULL DEFAULT 1,  -- 最近一次抓取仍在预发售列表
+    rank_pop INTEGER                     -- 热度序排名（popularcomingsoon 默认序，越小越热；仅热度页抓到的有）
+);
+CREATE INDEX IF NOT EXISTS idx_upcoming_date ON steam_upcoming(release_date);
+CREATE INDEX IF NOT EXISTS idx_upcoming_live ON steam_upcoming(is_live, release_date);
 """
 
 # 老库迁移：幂等加列
@@ -1551,6 +1569,121 @@ def collect_wx_minigame_docs(con, date):
     return n
 
 
+_UP_MON = {m: i + 1 for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+
+
+def _upcoming_parse_date(text):
+    """Valve 预发售文案 → (ISO date | None, 精度)。
+    'Dec 3, 2026' → ('2026-12-03','day')；'December 2026' → (None,'month')；'Q1 2027' → (None,'quarter')；
+    '2026' → (None,'year')；'Coming soon'/'To be announced' → (None,'tbd')。只解析，不推断。"""
+    t = (text or "").strip()
+    m = re.match(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$", t)
+    if m:
+        try:
+            return datetime(int(m.group(3)), _UP_MON[m.group(1)], int(m.group(2))).strftime("%Y-%m-%d"), "day"
+        except (KeyError, ValueError):
+            return None, "bad"
+    if re.match(r"^(Q[1-4]) (\d{4})$", t): return None, "quarter"
+    if re.match(r"^[A-Z][a-z]+ \d{4}$", t): return None, "month"
+    if re.match(r"^\d{4}$", t): return None, "year"
+    return None, "tbd"
+
+
+def collect_steam_upcoming(con, date, max_pages=40, with_pop=False):
+    """Steam 预发售时间表：Valve 搜索 filter=popularcomingsoon。
+    主源 sort_by=Released_DESC（实测 2026-12-02：1,768 款有日期的未发售游戏，按日期由近及远：具体日 → 季度/年份）
+      - 全量重抓 ~18 页 ×100 行，幂等 upsert；本次没出现的行 is_live=0（已发售/下架/改期），保留 last_seen
+      - with_pop=True 时再抓热度序首页（默认序 60,224 款只抓前 N 页）写 rank_pop（越小越热）
+    解析规则同 new_releases：按 <a> 锚拆分、胶囊图自检（appid 错位教训 2026-12-02）。"""
+    def _fetch(start, pop=False):
+        url = ("https://store.steampowered.com/search/results/?query"
+               f"&start={start}&count=100&infinite=1&cc=us&l=en&category1=998&filter=popularcomingsoon")
+        if not pop:
+            url += "&sort_by=Released_DESC"
+        status, body = http_get(url)
+        if status != 200 or not body:
+            return None, status
+        try:
+            return json.loads(body.decode("utf-8", "replace")), 200
+        except Exception:
+            return None, -1
+
+    def _parse(h):
+        out = []
+        for a in re.findall(r'<a\b[^>]*\bsearch_result_row\b[^>]*>.*?</a>', h, re.S):
+            m_ds = re.search(r'data-ds-appid="(\d+)', a)
+            m_cap = re.search(r'/store_item_assets/steam/apps/(\d+)/', a)
+            if not m_ds:
+                continue
+            aid = m_ds.group(1)
+            if m_cap and m_cap.group(1) != aid:
+                continue  # 胶囊图自检：不等=包体/错位，丢弃
+            m_name = re.search(r'class="title">\s*([^<]+)', a)
+            m_date = re.search(r'responsive_secondrow">\s*([^<]+)', a)
+            nm = html.unescape(m_name.group(1)).strip() if m_name else ""
+            txt = html.unescape(m_date.group(1)).strip() if m_date else ""
+            if nm:
+                out.append((aid, nm, txt))
+        return out
+
+    seen_live = set()
+    n_rows = n_dated = 0
+    complete = True   # 只有翻完整列表才敢把「本次没出现」标 is_live=0（中途 429/失败中断则不动旧行）
+    for page in range(max_pages):
+        j, st = _fetch(page * 100)
+        if not j:
+            if st in (429, 403):
+                log(f"upcoming: page {page} HTTP {st}，退避后重试一次"); time.sleep(8)
+                j, st = _fetch(page * 100)
+            if not j:
+                log(f"upcoming: page {page} 失败 HTTP {st}，中断（本次不标下线）"); complete = False; break
+        items = _parse(j.get("results_html", ""))
+        if not items:
+            break
+        for aid, nm, txt in items:
+            seen_live.add(aid)
+            iso, prec = _upcoming_parse_date(txt)
+            n_rows += 1; n_dated += 1 if iso else 0
+            con.execute(
+                """INSERT INTO steam_upcoming (game_id, name, release_date, release_text, first_seen, last_seen, is_live)
+                   VALUES (?,?,?,?,?,?,1)
+                   ON CONFLICT(game_id) DO UPDATE SET
+                     name=excluded.name,
+                     release_date=CASE WHEN excluded.release_date IS NOT NULL THEN excluded.release_date ELSE steam_upcoming.release_date END,
+                     release_text=excluded.release_text,
+                     last_seen=excluded.last_seen, is_live=1""",
+                (aid, nm, iso, txt, date, date))
+            # 预发售游戏也进 games 表（无 release_date，富化可补类型/开发商/中文名；不进新发售列表因为日期为 NULL）
+            if not con.execute("SELECT 1 FROM games WHERE platform='steam' AND game_id=?", (aid,)).fetchone():
+                con.execute("INSERT OR IGNORE INTO games (platform, game_id, name, first_seen) VALUES ('steam',?,?,?)",
+                            (aid, nm, date))
+        # 翻完：下一页为空 或 本页全是模糊日期且已翻过具体日期段（DESC 序具体日在前，模糊在后）
+        if len(items) < 100:
+            break
+        time.sleep(1.2)
+    # 热度排名（可选）：默认序前 5 页 = 前 500 热门
+    n_pop = 0
+    if with_pop:
+        for page in range(5):
+            j, st = _fetch(page * 100, pop=True)
+            if not j:
+                break
+            items = _parse(j.get("results_html", ""))
+            if not items:
+                break
+            for i, (aid, nm, txt) in enumerate(items):
+                con.execute("UPDATE steam_upcoming SET rank_pop=? WHERE game_id=?", (page * 100 + i + 1, aid)); n_pop += 1
+            time.sleep(1.2)
+    # 本次没出现 → is_live=0（只在完整翻完时执行；中断则保留旧行状态，下次再判）
+    n_off = 0
+    if complete and seen_live:
+        live_ids = ",".join("?" * len(seen_live))
+        n_off = con.execute(f"UPDATE steam_upcoming SET is_live=0 WHERE game_id NOT IN ({live_ids})", list(seen_live)).rowcount
+    con.commit()
+    log(f"upcoming: 抓 {n_rows} 行（具体日期 {n_dated}）{'完整' if complete else '中断'}，在售预发售 {len(seen_live)} 款，本次下线 {n_off}，热度排名 {n_pop}")
+    return len(seen_live)
+
+
 def main():
     started = time.time()
     date = today()
@@ -1560,7 +1693,7 @@ def main():
     con.commit()
 
     for fn in (collect_steam, collect_steam_universe, collect_new_releases,
-               collect_valve_daily, collect_steam_ai_disclosure,
+               collect_valve_daily, collect_steam_upcoming, collect_steam_ai_disclosure,
                collect_roblox, collect_epic, collect_taptap, collect_insights,
                collect_steam_events, collect_wx_minigame_news,
                collect_wx_minigame_cases, collect_wx_minigame_docs):
@@ -1594,6 +1727,11 @@ if __name__ == "__main__":
         g = int(a[1]) if len(a) > 1 and a[1].isdigit() else 3000
         _con = ensure_db()
         collect_steam_ai_disclosure(_con, today(), days=d, max_games=g)
+        _con.close()
+    # 预发售时间表全量重抓（含热度排名前 500）：python3 collect.py --upcoming
+    elif "--upcoming" in _sys.argv:
+        _con = ensure_db()
+        collect_steam_upcoming(_con, today(), max_pages=40, with_pop=True)
         _con.close()
     else:
         main()

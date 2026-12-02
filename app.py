@@ -137,6 +137,78 @@ def api_new_releases_cal():
                     "years": years})
 
 
+@app.route("/api/upcoming")
+def api_upcoming():
+    """Steam 预发售时间表（Valve 官方搜索 filter=popularcomingsoon&sort_by=Released_DESC，每日全量重抓）。
+    只返回 is_live=1 的在售预发售行。
+    month=YYYY-MM：日历视图取整月（含前后补位日）；缺省取未来 60 天（列表视图）。
+    返回 items（带 ISO 日期的，按日期升序）+ vague（模糊日期 'Q1 2027'/'2026' 等按文案分组，不推断具体日）+ calendar 逐日计数。"""
+    con = db()
+    import datetime as dt
+    from collections import defaultdict
+    today = dt.date.today()
+    month = (request.args.get("month") or "").strip()
+    if month:
+        try:
+            y, m = map(int, month.split("-"))
+            first = dt.date(y, m, 1)
+        except Exception:
+            first = today.replace(day=1)
+            y, m = first.year, first.month
+        nxt = dt.date(y + 1, 1, 1) if m == 12 else dt.date(y, m + 1, 1)
+        lo, hi = first - dt.timedelta(days=7), nxt + dt.timedelta(days=7)
+    else:
+        lo = today - dt.timedelta(days=3)          # 允许少量刚过期未下线的行显示为「已到期」
+        hi = today + dt.timedelta(days=60)
+    ai_rows = {}
+    try:
+        for gid_, flag_, desc_, third_, kinds_ in con.execute(
+                "SELECT game_id, ai_disclosure, ai_desc, ai_third_party, ai_kinds FROM steam_ai_disclosure"):
+            ai_rows[str(gid_)] = {"flag": flag_, "desc": desc_, "third": third_, "kinds": jload(kinds_, []) if kinds_ else []}
+    except Exception:
+        pass
+    # 有明确日期的行（LEFT JOIN games 取类型/开发商/中文名；富化未到则空）
+    rows = con.execute(
+        """SELECT u.game_id, u.name, u.release_date, u.release_text, u.rank_pop,
+                  g.name_cn, g.developer, g.genres, g.meta_json
+           FROM steam_upcoming u LEFT JOIN games g
+             ON g.platform='steam' AND g.game_id=u.game_id
+           WHERE u.is_live=1 AND u.release_date IS NOT NULL AND u.release_date>=? AND u.release_date<=?
+           ORDER BY u.release_date, COALESCE(u.rank_pop, 99999), u.name""", (lo.isoformat(), hi.isoformat())).fetchall()
+    items = []
+    for gid, name, rdate, rtxt, rank, name_cn, dev, genres, mj in rows:
+        meta = jload(mj, {}) or {}
+        ai = ai_rows.get(gid)
+        d = dt.date.fromisoformat(rdate)
+        items.append({
+            "game_id": gid, "name": name, "name_cn": name_cn, "developer": dev,
+            "genres": jload(genres, []), "release_date": rdate, "release_text": rtxt,
+            "days_left": (d - today).days,
+            "rank_pop": rank,
+            "followers": meta.get("followers"),          # 预发售关注数（若有采集）
+            "ai": ({"flag": ai["flag"], "desc": ai["desc"], "third": ai["third"], "kinds": ai["kinds"]} if ai else None),
+        })
+    # 模糊日期行（按 Valve 原文案分组，热度序）
+    vague = defaultdict(list)
+    for gid, name, rtxt, rank in con.execute(
+            """SELECT game_id, name, release_text, rank_pop FROM steam_upcoming
+               WHERE is_live=1 AND release_date IS NULL
+               ORDER BY release_text, COALESCE(rank_pop, 99999), name"""):
+        vague[rtxt].append({"game_id": gid, "name": name, "rank_pop": rank})
+    # 日历计数（整月逐日；跨 lo..hi 之外也算，供切月）+ 最近抓取时间
+    cal = {}
+    for rdate, n in con.execute(
+            "SELECT release_date, COUNT(*) FROM steam_upcoming WHERE is_live=1 AND release_date IS NOT NULL GROUP BY release_date"):
+        cal[rdate] = n
+    fetched_at = con.execute("SELECT MAX(last_seen) FROM steam_upcoming").fetchone()[0]
+    n_live = con.execute("SELECT COUNT(*) FROM steam_upcoming WHERE is_live=1").fetchone()[0]
+    con.close()
+    return jsonify({"ok": True, "today": today.isoformat(), "range": [lo.isoformat(), hi.isoformat()],
+                    "items": items, "vague": dict(vague), "cal": cal,
+                    "n_live": n_live, "fetched_at": fetched_at,
+                    "source": "Steam 官方搜索（popularcomingsoon）"})
+
+
 @app.route("/api/new-releases")
 def api_new_releases():
     """Steam 每日新发售（官方搜索接口 Released_DESC，真实发售日观测）。
