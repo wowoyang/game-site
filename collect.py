@@ -1623,6 +1623,12 @@ def enrich_steam_parallel(con, max_games=5000, workers=5, skip_spy=False):
         if m.get("enrich_tried"):
             continue  # 已尝试过（Valve 空返回/无价格数据的游戏）——防死循环
         todo.append((aid, name, rel, genres, m))
+    # 新发售优先：用户先看到的是最近 30 天的行（rowid 序会把 INSERT 补回的新行排到最后，等 1h+ 才补齐）
+    _MON = {m_: i + 1 for i, m_ in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+    def _rel_key(t):
+        m_ = re.match(r"([A-Z][a-z]{2}) (\d+), (\d{4})", t[2] or "")
+        return (int(m_.group(3)), _MON[m_.group(1)], int(m_.group(2))) if m_ else (0, 0, 0)
+    todo.sort(key=_rel_key, reverse=True)
     act_todo = [t for t in todo if t[0] in act]
     cold_todo = [t for t in todo if t[0] not in act]
     todo = (act_todo + cold_todo)[:max_games]
