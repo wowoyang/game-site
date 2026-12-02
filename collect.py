@@ -489,8 +489,10 @@ def enrich_steam(con, max_games=3000, date=None):
         if dat:
             if (dat.get("price_overview") or {}).get("final") is not None:
                 meta["price_usd"] = dat["price_overview"]["final"] / 100
+                meta["price_src"] = "valve"
             elif dat.get("is_free"):
-                meta["price_usd"] = 0  # F2P 官方标记（无 price_overview 的免费游戏）
+                meta["price_usd"] = 0
+                meta["price_src"] = "valve"  # F2P 官方标记（无 price_overview 的免费游戏）
             if (dat.get("recommendations") or {}).get("total") is not None:
                 meta["reviews_total_store"] = dat["recommendations"]["total"]
         cn = None
@@ -1656,8 +1658,10 @@ def enrich_steam_parallel(con, max_games=5000, workers=5, skip_spy=False):
         if dat:
             if (dat.get("price_overview") or {}).get("final") is not None:
                 meta["price_usd"] = dat["price_overview"]["final"] / 100
+                meta["price_src"] = "valve"
             elif dat.get("is_free"):
                 meta["price_usd"] = 0
+                meta["price_src"] = "valve"
             if (dat.get("recommendations") or {}).get("total") is not None:
                 meta["reviews_total_store"] = dat["recommendations"]["total"]
             jc = http_json(
