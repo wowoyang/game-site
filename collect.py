@@ -1239,11 +1239,21 @@ def collect_steam_ai_disclosure(con, date, days=14, max_games=600):
         return None, "429x3"
 
     def parse(h):
+        # ⚠️ game_area_content_descriptors 容器同时承载「Mature Content Description」和「AI Generated Content Disclosure」
+        #    两类块（各自一个 <h2>），只凭容器存在判定会把血腥/成人内容游戏误标成 AI → 必须定位 AI 专用 h2
         i = h.find('id="game_area_content_descriptors"')
         if i < 0: return 0, None, None, None
-        seg = h[i:i + 8000]
+        seg = h[i:i + 12000]
         j = seg.find("game_page_autocollapse sys_req")
         if j > 0: seg = seg[:j]
+        # AI 块起点：AI 专用 h2（en/zh 两种文案）；找不到 = 该容器只是 Mature Content 块 → flag=0
+        m_h2 = _re.search(r"<h2[^>]*>\s*(?:AI Generated Content Disclosure|AI 生成内容披露)\s*</h2>", seg, _re.I)
+        if not m_h2:
+            return 0, None, None, None
+        seg = seg[m_h2.end():]           # 只解析 AI h2 之后的内容
+        # 若 AI 块之后又出现别的 <h2>（理论上不会，防御性）→ 截断
+        j2 = _re.search(r"<h2", seg)
+        if j2: seg = seg[:j2.start()]
         m = _re.search(r"<p><i>(.*?)</i>\s*</p>", seg, _re.S)
         desc = m.group(1) if m else ""
         desc = _re.sub(r"<br\s*/?>", "\n", desc); desc = _re.sub(r"<[^>]+>", "", desc)
