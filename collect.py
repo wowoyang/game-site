@@ -1858,9 +1858,11 @@ def enrich_steam_parallel(con, max_games=5000, workers=5, skip_spy=False):
                      json.dumps(m2, ensure_ascii=False),
                      aid))
                 done += 1
+                # 每款立即 commit：绝不跨 worker 的 HTTP 等待持有写锁（429 慢爬时一款可达数十秒，
+                # 旧版每 100 款才 commit → 其他写进程（AI 回填/tags 补采）等锁超时崩溃）
+                con.commit()
                 if done % 100 == 0:
                     log(f"  parallel enrich {done}/{len(todo)} ...")
-                    con.commit()
             except sqlite3.OperationalError as e:
                 log(f"  write skip {aid}: {e}")
     con.commit()

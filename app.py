@@ -615,6 +615,27 @@ def steam_research_page():
     return render_template("steam.html")
 
 
+@app.route("/api/steam/hit-report")
+def api_steam_hit_report():
+    """Steam 爆款方向周报（独立/大厂分开）。读 steam_hit_report 最新一期；week=YYYY-MM-DD 取历史。
+    生成逻辑见 hit_report.py；全部真实观测（评论数=SteamSpy、ccu=Valve、tags=SteamSpy 投票），不做估算。"""
+    con = db()
+    week = (request.args.get("week") or "").strip()
+    try:
+        if week:
+            row = con.execute("SELECT week, generated_at, report_json FROM steam_hit_report WHERE week=?", (week,)).fetchone()
+        else:
+            row = con.execute("SELECT week, generated_at, report_json FROM steam_hit_report ORDER BY week DESC LIMIT 1").fetchone()
+        weeks = [r[0] for r in con.execute("SELECT week FROM steam_hit_report ORDER BY week DESC LIMIT 26")]
+    except Exception:
+        row, weeks = None, []
+    con.close()
+    if not row:
+        return jsonify({"ok": False, "msg": "周报尚未生成（首次需先补 tags 再跑 hit_report.py）", "weeks": []})
+    rep = jload(row[2], {}) or {}
+    return jsonify({"ok": True, "week": row[0], "generated_at": row[1], "report": rep, "weeks": weeks})
+
+
 @app.route("/api/steam/indie-research")
 def api_steam_indie_research():
     """独立游戏研究：Valve 自标 Indie 全量真实观测（评分数≈规模代理、好评率、价格、年份、头部厂商）。"""

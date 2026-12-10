@@ -130,6 +130,17 @@ tr:hover td{background:#1c2129}
     <div class="card" style="grid-column:1/-1"><h2>📅 Steam 年度事件表 <span class="src">Valve 官方公告流（ISteamNews）真实观测 · 公告日+官方结束日 · 每日采集</span></h2><div id="events-body"><div class="loading">加载中…</div></div></div>
   </div>
 
+  <!-- ═══ 爆款方向周报（独立/大厂分开；hit_report.py 每周一 09:00 生成）═══ -->
+  <div class="card" style="grid-column:1/-1" id="hit-card">
+    <h2>🎯 爆款方向周报 <span class="src">近 180 天新发售 · 独立 / 大厂分开 · 全部真实观测（评论数=SteamSpy · 在线=Valve · 玩法方向=SteamSpy 玩家投票）· 每周一更新</span>
+      <span style="float:right;font-size:13px;font-weight:400">
+        <select id="hit-week" class="cal-sel" style="margin-right:8px"></select>
+        <span class="src" id="hit-meta"></span>
+      </span>
+    </h2>
+    <div id="hit-body"><div class="loading">加载中…</div></div>
+  </div>
+
   <!-- ═══ 独立游戏研究（Valve 自标 Indie 全量真实观测）═══ -->
   <div class="card" style="grid-column:1/-1"><h2>🧩 独立游戏研究 <span class="src" id="indie-src">Valve 官方 genres 自标 Indie · 评分数=规模代理 · 全部真实观测</span></h2><div id="indie-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px"></div></div>
   <div class="grid-2">
@@ -593,6 +604,68 @@ try{
     j.evergreen.map(g=>`<tr><td><a href="#" onclick="return openIndieDetail('${g.game_id}')" style="color:var(--accent)">${esc(g.name)}</a></td><td style="color:var(--dim)">${esc(g.release_date)}</td><td>${fmt(g.peak_in_game)}</td><td>${fmt(g.reviews_total)}</td><td>${usTxt(g)}</td></tr>`).join('')}</table>`;
 }catch(e){console.error('indie research',e)}
 })();
+
+/* ============ 爆款方向周报（独立 / 大厂分开） ============ */
+const HIT_TIER={indie:{label:'独立游戏',icon:'🧩',color:'#7ee787'},aaa:{label:'大厂游戏',icon:'🏭',color:'#79c0ff'}};
+let HIT_CUR_WEEK=null;
+function hitStat(v,l,t){return `<div style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 12px"><div style="font-size:22px;font-weight:700;color:var(--accent)">${v}</div><div class="src" style="margin-top:2px">${l}${t?` <span title="${esc(t)}" style="cursor:help">ⓘ</span>`:''}</div></div>`}
+function hitGameRow(g){
+  const tags=(g.tags_top||[]).map(t=>`<span class="pill">${esc(t[0])}</span>`).join('');
+  const ccu=g.ccu!=null?fmt(g.ccu):'—', g7=g.rev_7d!=null?`<span style="color:#7ee787">+${fmt(g.rev_7d)}</span>`:'—';
+  return `<tr><td><a href="#" onclick="return openIndieDetail('${g.id}')" style="color:var(--accent)">${esc(g.name)}</a>${g.name_cn?`<div class="src">${esc(g.name_cn)}</div>`:''}</td>
+    <td class="src">${esc(g.pub||'')}</td><td>${fmt(g.reviews)}</td><td>${g.userscore>0?g.userscore+'%':'<span class="src">无评分</span>'}</td>
+    <td>${ccu}</td><td>${g7}</td><td>${g.price==null?'—':g.price===0?'免费':'$'+g.price}</td><td>${tags||'<span class="src">—</span>'}</td></tr>`;
+}
+function hitTierHtml(rep,key){
+  const t=HIT_TIER[key], r=rep[key];
+  if(!r||!r.n)return `<div class="empty-tip">${t.icon} 本期无${t.label}样本</div>`;
+  const groups=['玩法','题材','氛围'];
+  const dirTable=grp=>{const ds=(r.directions||[]).filter(d=>d.group===grp);if(!ds.length)return '';
+    return `<h4 style="margin:12px 0 6px;color:${t.color}">${grp}方向 <span class="src">按爆款提升度排序 · 提升度=该方向命中率 ÷ ${t.label}全池命中率（>1 更易出爆款）· 样本≥8 才列出</span></h4>
+      <table><tr><th>方向（SteamSpy 玩家投票标签）</th><th>提升度</th><th>爆款命中 / 样本</th><th>命中率</th><th>样本均评论</th></tr>
+      ${ds.map(d=>`<tr><td><b>${esc(d.tag)}</b></td><td><b style="color:${d.lift>=1?t.color:'var(--dim)'}">${d.lift==null?'—':d.lift.toFixed(2)+'×'}</b></td><td><b style="color:${t.color}">${d.hits}</b> / ${d.games}</td><td>${(d.hit_rate*100).toFixed(0)}%</td><td>${fmt(Math.round(d.avg_reviews))}</td></tr>`).join('')}</table>`};
+  const pb=(r.price_bands||[]).filter(b=>b.n>0);
+  const priceHtml=pb.length?`<h4 style="margin:12px 0 6px">定价带 × 爆款 <span class="src">免费/F2P 与付费分带；均好评只计有评分样本</span></h4>
+    <table><tr><th>定价带</th><th>样本</th><th>爆款</th><th>均好评率</th></tr>${pb.map(b=>`<tr><td><b>${esc(b.band)}</b></td><td>${b.n}</td><td>${b.hits}</td><td>${b.avg_us==null?'—':b.avg_us+'%'}</td></tr>`).join('')}</table>`:'';
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:10px 0">
+      ${hitStat(r.n,'样本款数',`近 ${rep.window_days} 天发售 + 评论≥1 + 有玩家标签`)}
+      ${hitStat(r.n_hits,'达到爆款阈值',`阈值：评论数 ≥ ${r.hit_thresh}（池内 ${key==='indie'?'p90':'p75'}）`)}
+      ${hitStat((r.hit_rate*100).toFixed(0)+'%','全池爆款率',`命中 ${r.n_hits} / 样本 ${r.n}`)}
+      ${hitStat(fmt(r.p50),'评论中位数','池内 p50')}
+      ${hitStat(fmt(r.p90),'评论 p90','池内 90% 分位')}
+      ${hitStat(r.avg_us==null?'—':r.avg_us+'%','平均好评率',`只计 userscore>0 的 ${r.n_us} 款`)}
+    </div>
+    <div style="background:var(--bg3);border-left:3px solid ${t.color};padding:10px 14px;border-radius:6px;margin:8px 0">
+      <b>${t.icon} ${t.label} · 本期观测结论</b>
+      <ol style="margin:6px 0 0 18px;line-height:1.7">${(rep.conclusions[key]||[]).map(c=>`<li>${esc(c)}</li>`).join('')||'<li class="src">样本不足，本期无结论</li>'}</ol></div>
+    ${groups.map(dirTable).join('')}${priceHtml}
+    <h4 style="margin:14px 0 6px">👑 ${t.label}爆款榜 <span class="src">按评论数 · 点名称开详情 · 「+N」=近 7 天评论增量（真实观测）</span></h4>
+    <div style="max-height:420px;overflow-y:auto"><table><tr><th>游戏</th><th>发行商</th><th>评论数</th><th>好评率</th><th>当前在线</th><th>7天增量</th><th>价格</th><th>主标签</th></tr>
+      ${(r.top_games||[]).map(hitGameRow).join('')}</table></div>`;
+}
+async function loadHitReport(week){
+  $('hit-body').innerHTML='<div class="loading">加载中…</div>';
+  try{
+    const j=await (await fetch('/game/api/steam/hit-report'+(week?`?week=${week}`:''))).json();
+    const sel=$('hit-week');
+    if(sel && j.weeks && j.weeks.length && sel.options.length!==j.weeks.length){
+      sel.innerHTML=j.weeks.map(w=>`<option value="${w}"${w===j.week?' selected':''}>${w} 周</option>`).join('');
+      sel.onchange=()=>loadHitReport(sel.value);
+    }
+    if(!j.ok){$('hit-body').innerHTML=`<div class="empty-tip">${esc(j.msg||'无数据')}</div>`;$('hit-meta').textContent='';return}
+    HIT_CUR_WEEK=j.week;
+    const r=j.report;
+    $('hit-meta').textContent=`期次 ${j.week} · 生成 ${j.generated_at} · 快照日 ${r.snapshot_date}`;
+    $('hit-body').innerHTML=`
+      <div class="src" style="margin:4px 0 8px">📊 池 ${r.pool_size} 款（独立 ${r.n_indie} / 大厂 ${r.n_aaa}）· 爆款阈值 独立 ≥${r.thresholds.indie_p90} 评 · 大厂 ≥${r.thresholds.aaa_p75} 评 · 在线快照 ${r.snapshot_date}${r.growth_window?` · 增量窗口 ${r.growth_window[0]}→${r.growth_window[1]}`:''}</div>
+      <div class="grid-2" style="align-items:start">
+        <div style="min-width:0">${hitTierHtml(r,'indie')}</div>
+        <div style="min-width:0">${hitTierHtml(r,'aaa')}</div>
+      </div>
+      <details style="margin-top:12px"><summary class="src" style="cursor:pointer">📐 口径说明（点击展开）</summary><div class="src" style="padding:6px 10px;line-height:1.7">${esc(r.method)}<br>· 「爆款」=评论数达到池内分位阈值（独立 p90 / 大厂 p75），是规模指标不是品质判断<br>· 方向提升度=该标签样本爆款命中率 ÷ 全池命中率（>1 为更易出爆款），样本 &lt;8 的标签不列出<br>· 泛标签（Singleplayer/Action/3D 等基本属性词）已排除，不进方向表<br>· 独立发行巨头（tinyBuild/Coffee Stain/Devolver 等）归独立；大厂=发行商精确命中 AAA 名单且非 Indie，名单见 hit_report.py<br>· 当前在线/7 天增量仅覆盖 Valve 日快照内游戏，其余显示 —，不估算</div></details>`;
+  }catch(e){$('hit-body').innerHTML='<div class="empty-tip">周报加载失败</div>';console.error('hit-report',e)}
+}
+loadHitReport();
 </script>
 </body>
 </html>
