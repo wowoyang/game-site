@@ -46,6 +46,30 @@ def jload(s, default=None):
         return default
 
 
+def tag_set(s):
+    """games.tags 列有两种格式混存，必须都能解析（否则接口 500）：
+    SteamSpy 来源 = {"标签": 投票数} 字典；新发售采集器来源 = ["标签", ...] 列表（无投票数）。
+    统一返回标签名集合；无法解析返回空集。"""
+    v = jload(s, None)
+    if isinstance(v, dict):
+        return {str(k) for k in v.keys()}
+    if isinstance(v, list):
+        return {str(x) for x in v}
+    return set()
+
+
+def tag_items(s):
+    """返回 [(标签, 投票数)]。字典格式用真实投票数；列表格式没有投票数 → 投票数记 None。
+    依赖 votes 做噪声过滤（>=20）的调用方会把 None 视为「无投票数据」而跳过，
+    而不是崩溃——这是刻意的保守选择：没有投票数就不参与「热门标签」统计。"""
+    v = jload(s, None)
+    if isinstance(v, dict):
+        return [(str(k), x) for k, x in v.items()]
+    if isinstance(v, list):
+        return [(str(x), None) for x in v]
+    return []
+
+
 # ------------------------------------------------------------------ 首页 ---
 
 @app.route("/")
@@ -691,6 +715,95 @@ def api_steam_indie_research():
     return jsonify(out)
 
 
+@app.route("/api/steam/indie-dev")
+def api_steam_indie_dev():
+    """头部独立厂商详情：旗下游戏 + 真实观测聚合画像（无厂商简介文本——库内无此真实来源，不编）。
+    developer 精确匹配（与 indie-research 榜单同口径，数字自洽）；多厂商联合开发的原值整体匹配。"""
+    from flask import request as _rq
+    dev = (_rq.args.get("dev") or "").strip()
+    if not dev:
+        return jsonify({"ok": False, "msg": "缺少 dev 参数"})
+    con = db()
+    con.row_factory = sqlite3.Row
+    latest = con.execute("SELECT MAX(date) FROM daily_stats").fetchone()[0]
+    INDIE = "g.platform='steam' AND g.genres LIKE '%\"Indie\"%'"
+    US = "CAST(json_extract(g.meta_json,'$.userscore') AS INTEGER)"
+    rows_ = con.execute(f"""SELECT g.game_id, g.name, g.name_cn, g.developer, g.publisher, g.genres, g.tags,
+            g.release_date, g.desc_cn,
+            json_extract(g.meta_json,'$.price_usd') price,
+            json_extract(g.meta_json,'$.positive') pos, json_extract(g.meta_json,'$.negative') neg,
+            d.reviews_total, d.peak_in_game, d.ccu, {US} userscore
+        FROM games g JOIN daily_stats d ON d.game_id=g.game_id AND d.date=?
+        WHERE {INDIE} AND g.developer=? AND d.reviews_total>0
+        ORDER BY d.reviews_total DESC""", (latest, dev)).fetchall()
+
+    games = []
+    tag_agg = {}
+    genre_agg = {}
+    years = []
+    for r in rows_:
+        d = dict(r)
+        d["store_url"] = f"https://store.steampowered.com/app/{d['game_id']}"
+        # userscore=0 是 SteamSpy「无评价」脏值，不是 0% 好评 → 归一为 None，避免前端显示 0%
+        if not d.get("userscore"):
+            d["userscore"] = None
+        try:
+            gl = [x for x in json.loads(d.get("genres") or "[]")
+                  if x not in ("Indie", "Early Access")]  # Indie=样本前提；Early Access=发布状态非类型
+        except Exception:
+            gl = []
+        d["genre_list"] = gl
+        try:
+            tg_raw = json.loads(d["tags"]) if d["tags"] else None
+        except Exception:
+            tg_raw = None
+        d["tag_list"] = (list(tg_raw.keys()) if isinstance(tg_raw, dict)
+                         else list(tg_raw) if isinstance(tg_raw, list) else [])
+        games.append(d)
+        # 擅长类型：按该游戏评分数加权（评论多 = 更能代表厂商主线）
+        w = max(1, d["reviews_total"] or 0)
+        if isinstance(tg_raw, dict):
+            for t, cnt in tg_raw.items():
+                tag_agg[t] = tag_agg.get(t, 0) + (cnt or 1)
+        elif isinstance(tg_raw, list):
+            for t in tg_raw:
+                tag_agg[t] = tag_agg.get(t, 0) + 1
+        for ge in gl:
+            genre_agg[ge] = genre_agg.get(ge, 0) + w
+        rd = d["release_date"] or ""
+        if rd[-4:].isdigit():
+            years.append(int(rd[-4:]))
+
+    # 泛标签黑名单：只剔除几乎每款游戏都有的（对「擅长什么」无区分度）；
+    # Co-op/Multiplayer 等对厂商画像有信息量，保留（爆款周报里 Online Co-op lift 2.49× 可证）
+    GENERIC = {"Singleplayer", "Action", "Adventure", "Indie", "Casual", "3D", "2D",
+               "Atmospheric", "Great Soundtrack", "Single-player"}
+    tag_agg = {t: v for t, v in tag_agg.items() if t not in GENERIC}
+    n = len(games)
+    if n == 0:
+        con.close()
+        return jsonify({"ok": False, "msg": f"库内没有 developer 为「{dev}」的独立游戏（需 Valve 自标 Indie 且有评分）"})
+    rated = [g for g in games if g["userscore"] and g["userscore"] > 0]
+    n_with_tags = sum(1 for g in games if g["tag_list"])
+    out = {
+        "ok": True, "dev": dev, "date": latest, "n_games": n, "games": games,
+        "total_reviews": sum(g["reviews_total"] or 0 for g in games),
+        "avg_us": round(sum(g["userscore"] for g in rated) / len(rated), 1) if rated else None,
+        "n_rated": len(rated),
+        "ccu_now": sum(g["ccu"] or 0 for g in games),
+        "peak_max": max([g["peak_in_game"] or 0 for g in games] or [0]),
+        "first_year": min(years) if years else None,
+        "last_year": max(years) if years else None,
+        "top_genres": sorted(genre_agg.items(), key=lambda x: -x[1])[:8],
+        "top_tags": sorted(tag_agg.items(), key=lambda x: -x[1])[:12],
+        "n_with_tags": n_with_tags,
+        "self_publish": sum(1 for g in games if (g["publisher"] or "") == dev),
+        "partners": sorted({g["publisher"] for g in games if g["publisher"] and g["publisher"] != dev}),
+    }
+    con.close()
+    return jsonify(out)
+
+
 @app.route("/api/wx-minigame/iaa")
 def api_wx_iaa_research():
     """IAA 独立/个人爆款研究数据（官方大盘 stats + 爆款案例 + 方法论，全部 GameLook 溯源）。"""
@@ -909,14 +1022,21 @@ def api_steam_universe():
     games = []
     for r in rows:
         m = jload(r["meta_json"], {}) or {}
-        tags = jload(r["tags"], {}) or {}
+        # tag_list：字典格式按投票数降序取前 8（真实投票数）；列表格式无投票数，保持采集顺序
+        _tv = jload(r["tags"], None)
+        if isinstance(_tv, dict) and _tv:
+            tag_list = sorted(_tv, key=lambda k: (_tv.get(k) or 0), reverse=True)[:8]
+        elif isinstance(_tv, list):
+            tag_list = [str(x) for x in _tv[:8]]
+        else:
+            tag_list = []
         rev = r["reviews_total"] or m.get("reviews_total_store")
         owners_num = parse_owners(r["owners"])
         games.append({
             "game_id": r["game_id"], "name": r["name"], "name_cn": r["name_cn"],
             "developer": r["developer"], "publisher": r["publisher"],
             "genres": jload(r["genres"], []) or [],
-            "tag_list": sorted(tags, key=tags.get, reverse=True)[:8],
+            "tag_list": tag_list,
             "release_date": r["release_date"], "desc_cn": r["desc_cn"],
             "rank": r["rk"], "peak_in_game": r["peak_in_game"],
             "last_week_rank": r["last_week_rank"], "ccu": r["ccu"],
@@ -1324,8 +1444,8 @@ def api_tags():
     tag_games = {}
     for r in rows:
         weight = r["peak_in_game"] or r["ccu"] or 0
-        for tg, votes in (jload(r["tags"], {}) or {}).items():
-            if votes < 20:   # 噪声标签过滤（SteamSpy 投票数下限，仍是真实值）
+        for tg, votes in tag_items(r["tags"]):
+            if votes is None or votes < 20:   # 噪声标签过滤（SteamSpy 投票数下限，仍是真实值）；无投票数的不参与
                 continue
             tag_games.setdefault(tg, []).append(
                 {"name": r["name"], "name_cn": r["name_cn"],
@@ -1346,8 +1466,8 @@ def api_tags():
     top_set = {t["tag"] for t in tags}
     pairs = {}
     for r in rows:
-        tgs = [t for t, v in (jload(r["tags"], {}) or {}).items()
-               if v >= 20 and t in top_set]
+        tgs = [t for t, v in tag_items(r["tags"])
+               if v is not None and v >= 20 and t in top_set]
         weight = r["peak_in_game"] or r["ccu"] or 0
         for a, b in combinations(sorted(tgs), 2):
             k = (a, b)
@@ -1368,9 +1488,10 @@ def api_tags():
         prev_w = {}
         for r in prows:
             weight = r["peak_in_game"] or r["ccu"] or 0
-            for tg, votes in (jload(r["tags"], {}) or {}).items():
-                if votes >= 20:
-                    prev_w[tg] = prev_w.get(tg, 0) + weight
+            for tg, votes in tag_items(r["tags"]):
+                if votes is None or votes < 20:
+                    continue
+                prev_w[tg] = prev_w.get(tg, 0) + weight
         for t in tags:
             pw = prev_w.get(t["tag"])
             if pw and pw > 0:
@@ -1416,7 +1537,7 @@ def api_game(platform, gid):
     # 相似游戏：标签 Jaccard（Steam）
     similar = []
     if platform == "steam" and g["tags"]:
-        my_tags = set((jload(g["tags"], {}) or {}).keys())
+        my_tags = tag_set(g["tags"])
         if my_tags:
             others = con.execute(
                 """SELECT game_id, name, name_cn, tags FROM games
@@ -1424,7 +1545,7 @@ def api_game(platform, gid):
                    LIMIT 4000""", (gid,)).fetchall()
             sims = []
             for o in others:
-                ot = set((jload(o["tags"], {}) or {}).keys())
+                ot = tag_set(o["tags"])
                 inter = len(my_tags & ot)
                 if inter == 0:
                     continue

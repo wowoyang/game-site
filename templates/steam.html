@@ -79,6 +79,12 @@ nav.sv-tabs button.active{background:#1f6feb33;border-color:var(--accent);color:
 #modal .kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:12px 0}
 #modal .item{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px}
 #modal .k{font-size:10px;color:var(--dim)}
+/* 厂商详情里的画像标签：玩法标签 / 类型标签两种底色 */
+.dev-chip{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;background:rgba(121,192,255,.12);border:1px solid rgba(121,192,255,.35);color:#79c0ff}
+.dev-chip.g{background:rgba(210,153,34,.12);border-color:rgba(210,153,34,.4);color:#d29922}
+/* 厂商详情的 6 张统计卡：固定 3 列 = 2 整行。弹窗最宽 720px，6 列时每卡仅 ~108px，
+   「2017 – 2025 年」这类值会挤；用 auto-fill 会得到 4+2 的半行留白。 */
+#modal .kv.dev-kv{grid-template-columns:repeat(3,minmax(0,1fr))}
 #modal .v{font-size:14px;font-weight:600;margin-top:2px}
 #modal-close{float:right;cursor:pointer;color:var(--dim);font-size:18px}
 .loading{color:var(--dim);padding:30px;text-align:center}
@@ -183,7 +189,7 @@ nav.sv-tabs button.active{background:#1f6feb33;border-color:var(--accent);color:
     <div class="card"><h2>📈 发行年份供给 <span class="src">每年独立游戏新发售数 · 深色=其中好评率95%+</span></h2><div id="c-indie-years" class="chart"></div></div>
   </div>
   <div class="grid-2">
-    <div class="card"><h2>🏅 头部独立厂商 <span class="src">按旗下游戏评分数合计 Top15（条内=款数·平均好评率）</span></h2><div id="indie-devs" style="max-height:520px;overflow-y:auto"></div></div>
+    <div class="card"><h2>🏅 头部独立厂商 <span class="src">按旗下游戏评分数合计 Top15（条内=款数·平均好评率）· 点击厂商名看详情与旗下游戏</span></h2><div id="indie-devs" style="max-height:520px;overflow-y:auto"></div></div>
     <div class="card"><h2>🕰️ 长青验证 <span class="src">发售 5 年+ 且当前峰值在线 >1000 的独立游戏</span></h2><div id="indie-evergreen" style="max-height:520px;overflow-y:auto"></div></div>
   </div>
   </div><!-- /sv-indie -->
@@ -498,7 +504,11 @@ function openDetail(gameId){
     })
     .catch(()=>{});
 }
-function closeModal(){$('modal-mask').classList.remove('show')}
+function closeModal(){
+  $('modal-mask').classList.remove('show');
+  // 厂商详情弹层关闭后把 hash 还原到所在切页，避免刷新/分享时重开弹层
+  if((location.hash||'').startsWith('#dev=')){try{history.replaceState(null,'','#'+(SV_CUR||'indie'))}catch(e){}}
+}
 boot();
 
 /* ===== 内容切页 =====
@@ -519,8 +529,26 @@ function svSwitch(v,fromHash){
 }
 document.querySelectorAll('#sv-tabs button').forEach(b=>b.onclick=()=>svSwitch(b.dataset.sv));
 $('detail-goto-filter').onclick=()=>svSwitch('market');
-window.addEventListener('hashchange',()=>svSwitch((location.hash||'').replace('#',''),true));
-svSwitch((location.hash||'').replace('#','')||'market',true);
+/* 厂商详情深链：#dev=<厂商名> → 切到独立研究页并打开该厂商弹层（可分享/收藏）。
+ * 厂商榜是异步渲染的，弹层不依赖它，所以直接请求 API 即可。 */
+function svOpenDevFromHash(){
+  const h=(location.hash||'').replace('#','');
+  if(!h.startsWith('dev='))return false;
+  const dev=decodeURIComponent(h.slice(4));
+  if(!dev)return false;
+  document.querySelectorAll('#sv-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.sv==='indie'));
+  document.querySelectorAll('.sv-view').forEach(x=>x.classList.toggle('active',x.dataset.sv==='indie'));
+  SV_CUR='indie';
+  requestAnimationFrame(()=>{window.dispatchEvent(new Event('resize'));requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')))});
+  openIndieDev(dev);
+  return true;
+}
+window.addEventListener('hashchange',()=>{
+  if(svOpenDevFromHash())return;
+  if(SV_CUR==='indie'&&(location.hash||'')==='#indie')closeModal();  // 从厂商详情返回列表
+  svSwitch((location.hash||'').replace('#',''),true);
+});
+if(!svOpenDevFromHash())svSwitch((location.hash||'').replace('#','')||'market',true);
 // ── 厂商关系网络（独立数据源，不随筛选联动）──
 (async()=>{
   try{
@@ -622,6 +650,62 @@ async function openIndieDetail(gid){
   return false;
 }
 window.openIndieDetail=openIndieDetail;
+
+/* 头部独立厂商详情弹层：旗下游戏 + 真实观测聚合画像。
+ * 库内没有「厂商简介」这种真实文本来源，所以不给介绍段落——只展示可验证的数字与聚合标签。 */
+async function openIndieDev(dev){
+  $('modal-mask').classList.add('show');
+  // 写 hash 让弹层可分享、且浏览器后退键可关闭（不触发 hashchange 重入：用 replaceState）
+  try{history.replaceState(null,'','#dev='+encodeURIComponent(dev))}catch(e){}
+  $('modal-body').innerHTML='<div class="loading">加载中…</div>';
+  try{
+    const j=await (await fetch('/game/api/steam/indie-dev?dev='+encodeURIComponent(dev))).json();
+    if(!j.ok){$('modal-body').innerHTML='<div class="empty-tip">'+esc(j.msg||'未收录')+'</div>';return false}
+    const F=n=>n==null?'—':fmt(n);
+    const usTxt=g=>g.userscore==null?'<span style="color:var(--dim)">无评分</span>':'<span style="color:'+(g.userscore>=90?'var(--accent)':g.userscore>=80?'#d29922':'#f87171')+'">'+g.userscore+'%</span>';
+    const stat=(v,l,t)=>`<div class="item"><div class="k">${l}${t?` <span title="${esc(t)}" style="cursor:help">ⓘ</span>`:''}</div><div style="font-size:19px;font-weight:700;color:var(--accent)">${v}</div></div>`;
+    const chip=(txt,tip,cls)=>`<span class="dev-chip ${cls||''}"${tip?` title="${esc(tip)}"`:''}>${esc(txt)}</span>`;
+    // 发行关系：只陈述库内观测到的 publisher 字段，不做解读
+    let pubLine='—';
+    if(j.self_publish===j.n_games)pubLine=`旗下 ${j.n_games} 款全部自发行（库内 publisher 与 developer 同名）`;
+    else if(j.self_publish===0)pubLine=`旗下 ${j.n_games} 款均由外部发行：${j.partners.map(esc).join('、')}`;
+    else pubLine=`${j.self_publish} 款自发行 · ${j.n_games-j.self_publish} 款外部发行（${j.partners.map(esc).join('、')}）`;
+    const span=(j.first_year&&j.last_year)?(j.first_year===j.last_year?`${j.first_year} 年`:`${j.first_year} – ${j.last_year} 年`):'—';
+    const tags=j.top_tags.length?j.top_tags.map(x=>chip(x[0],'权重 '+F(x[1]))).join(''):'<span style="color:var(--dim);font-size:12px">库内暂无该厂商游戏的玩家标签</span>';
+    const genres=j.top_genres.length?j.top_genres.map(x=>chip(x[0],'按评分数加权 '+F(x[1]),'g')).join(''):'<span style="color:var(--dim);font-size:12px">—</span>';
+    $('modal-body').innerHTML=`
+      <h2 style="margin:0 0 4px;font-size:19px">🏭 ${esc(j.dev)}</h2>
+      <div class="sub" style="margin-bottom:10px">独立游戏研究 · 头部厂商详情 · 全部为本站真实观测（快照 ${esc(j.date)}）</div>
+      <div class="kv dev-kv">
+        ${stat(F(j.n_games),'在库独立游戏款数','Valve 自标 Indie 且有评分的游戏')}
+        ${stat(F(j.total_reviews),'累计评分数','旗下游戏评论数合计（规模代理指标）')}
+        ${stat(j.avg_us==null?'—':j.avg_us+'%','平均好评率',`仅 ${j.n_rated} 款有真实评分参与平均；无评分/脏值不计`)}
+        ${stat(F(j.ccu_now),'当前在线合计','旗下游戏当前同时在线人数之和')}
+        ${stat(F(j.peak_max),'历史峰值在线','旗下单款最高历史同时在线')}
+        ${stat(span,'库内发售年份跨度','旗下游戏最早～最晚发售年份（库内观测，非厂商成立年份）')}
+      </div>
+      <div style="margin:12px 0 6px;font-size:12px;color:var(--muted)">玩法与题材画像 <span class="src">按旗下游戏评分数加权 · 仅 ${j.n_with_tags}/${j.n_games} 款有玩家标签数据</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${tags}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${genres}</div>
+      <div style="font-size:12px;color:var(--muted);margin:12px 0 4px">发行关系</div>
+      <div style="font-size:13px">${pubLine}</div>
+      <div style="font-size:12px;color:var(--muted);margin:14px 0 6px">旗下游戏 <span class="src">点击游戏名看详情 · Steam ↗ 打开商店页</span></div>
+      <table><tr><th>游戏</th><th>发售</th><th>价格</th><th>评分数</th><th>好评率</th><th>峰值在线</th><th>商店</th></tr>${
+        j.games.map(g=>`<tr>
+          <td><a href="#" onclick="return openIndieDetail('${g.game_id}')" style="color:var(--accent)">${esc(g.name_cn||g.name)}</a>
+              ${g.name_cn?`<div style="font-size:11px;color:var(--dim)">${esc(g.name)}</div>`:''}
+              ${g.desc_cn?`<div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:360px">${esc(g.desc_cn.slice(0,110))}${g.desc_cn.length>110?'…':''}</div>`:''}</td>
+          <td style="color:var(--dim);white-space:nowrap">${esc(g.release_date||'—')}</td>
+          <td style="white-space:nowrap">${g.price==null?'<span style="color:var(--dim)" title="库内暂无该游戏价格（非免费）">—</span>':'$'+g.price}</td>
+          <td>${F(g.reviews_total)}</td><td>${usTxt(g)}</td>
+          <td>${g.peak_in_game?'<span title="历史最高同时在线（本站快照观测）">'+F(g.peak_in_game)+'</span>':'<span style="color:var(--dim)" title="该游戏未采集到历史峰值数据（非 0）">—</span>'}</td>
+          <td><a href="${g.store_url}" target="_blank" rel="noopener" style="color:var(--accent);white-space:nowrap;font-size:12px">Steam ↗</a></td>
+        </tr>`).join('')}</table>
+      <div style="margin-top:12px;font-size:11.5px;color:var(--dim)">口径：developer 字段精确匹配「${esc(j.dev)}」（与头部厂商榜同口径，数字一致）；联合开发的游戏归在 Valve 登记的完整开发者字符串下，不拆分到单家。库内无厂商简介文本，故本页不提供介绍段落。</div>`;
+  }catch(e){$('modal-body').innerHTML='<div class="empty-tip">加载失败</div>'}
+  return false;
+}
+window.openIndieDev=openIndieDev;
 (async()=>{
 try{
   const j=await (await fetch('/game/api/steam/indie-research')).json();
@@ -665,9 +749,15 @@ try{
     yAxis:{type:'value',axisLabel:{color:'#8b949e'}},
     series:[{name:'新发售',type:'bar',stack:'s',data:j.by_year.map(b=>b.n),itemStyle:{color:'#1f6feb'},barMaxWidth:30},
       {name:'其中95%+',type:'bar',stack:'s',data:j.by_year.map(b=>b.n95),itemStyle:{color:'#d29922'}}]});
-  // 头部厂商
+  // 头部厂商（厂商名可点 → 厂商详情弹层）。厂商名走 data 属性 + 事件委托，
+  // 不拼进 onclick 的 JS 字符串：名字含引号/& 时转义层级容易出错导致查询对不上。
+  const devName=d=>{const n=String(d.dev||'');const short=n.length>34?n.slice(0,32)+'…':n;
+    return `<a href="#" class="dev-link" data-dev="${esc(n)}" title="${esc(n)} · 点击看厂商详情" style="color:var(--accent)">${esc(short)}</a>`};
   $('indie-devs').innerHTML=`<table><tr><th>厂商</th><th>款数</th><th>累计评分数</th><th>平均好评率</th></tr>${
-    j.top_devs.map(d=>`<tr><td>${esc(d.dev)}</td><td>${d.games}</td><td>${fmt(d.rev)}</td><td>${d.avg_us==null?'无评分':d.avg_us+'%'}</td></tr>`).join('')}</table>`;
+    j.top_devs.map(d=>`<tr><td>${devName(d)}</td><td>${d.games}</td><td>${fmt(d.rev)}</td><td>${d.avg_us==null?'无评分':d.avg_us+'%'}</td></tr>`).join('')}</table>`;
+  $('indie-devs').querySelectorAll('a.dev-link').forEach(a=>{
+    a.addEventListener('click',ev=>{ev.preventDefault();openIndieDev(a.dataset.dev);return false;});
+  });
   // 长青
   $('indie-evergreen').innerHTML=`<table><tr><th>游戏</th><th>发售</th><th>当前峰值在线</th><th>评分数</th><th>好评率</th></tr>${
     j.evergreen.map(g=>`<tr><td><a href="#" onclick="return openIndieDetail('${g.game_id}')" style="color:var(--accent)">${esc(g.name)}</a></td><td style="color:var(--dim)">${esc(g.release_date)}</td><td>${fmt(g.peak_in_game)}</td><td>${fmt(g.reviews_total)}</td><td>${usTxt(g)}</td></tr>`).join('')}</table>`;
