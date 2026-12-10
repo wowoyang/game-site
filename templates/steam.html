@@ -346,7 +346,9 @@ function renderDetail(j){
     row+='<td class="num-r">'+(g.owners?'<span title="'+esc(g.owners)+'">'+fmt(g.owners_num)+'</span>':'—')+'</td>';
     row+='<td class="num-r">'+(g.avg_playtime_2w!=null?(g.avg_playtime_2w/60).toFixed(1)+'h':'—')+'</td>';
     row+='<td class="num-r">'+(g.intensity!=null?g.intensity:'—')+'</td>';
-    row+='<td>'+((g.genres||[]).slice(0,3).map(x=>'<span class="pill">'+esc(x)+'</span>').join(''))+((g.tag_list&&g.tag_list.length)?'<div class="gsub">'+esc(g.tag_list.slice(0,4).join(' · '))+'</div>':'')+'</td></tr>';
+    {const gl=(g.genres||[]).slice(0,3).map(x=>'<span class="pill">'+esc(x)+'</span>').join('');
+     const tl=(g.tag_list&&g.tag_list.length)?'<div class="gsub">'+esc(g.tag_list.slice(0,4).join(' · '))+'</div>':'';
+     row+='<td>'+(gl||tl?gl+tl:'<span style="color:var(--dim)" title="SteamSpy 未覆盖该条目（多为软件/媒体/试玩/超冷门品），库内无类型与标签数据，不作推测">—</span>')+'</td></tr>';}
     return row;
   }).join('');
   $('t-detail').innerHTML=th+tr;
