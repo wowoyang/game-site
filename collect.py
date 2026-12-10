@@ -253,10 +253,23 @@ def clean_cn_name(s):
     return s or None
 
 
+def split_genres(s):
+    """SteamSpy 的 genre 是逗号分隔串，分隔符有时 ", " 有时 ","。直接 split(", ") 会留下
+    带前导空格的项（如 " Indie"），导致 genres LIKE '%"Indie"%' 筛选漏掉该游戏。
+    统一：两种分隔符都切、每项 strip、丢弃空项。"""
+    if not s:
+        return None
+    out = [x.strip() for x in s.replace(", ", ",").split(",")]
+    return [x for x in out if x] or None
+
+
 def upsert_game(con, platform, game_id, name=None, name_cn=None, developer=None,
                 publisher=None, genres=None, tags=None, release_date=None, meta=None,
                 desc_cn=None):
     d = today()
+    # 入口兜底：任何通道传入的 genres 项都 strip、去空（SteamSpy 兜底路径曾写入 " Indie" 导致筛选漏）
+    if genres:
+        genres = [str(x).strip() for x in genres if x and str(x).strip()] or None
     if meta:  # 键级合并：新值只补/覆盖自己的键，不整体清掉旧 meta
         old = con.execute(
             "SELECT meta_json FROM games WHERE platform=? AND game_id=?",
@@ -418,7 +431,7 @@ def collect_steam(con, date):
             developer=sd.get("developer"),
             publisher=sd.get("publisher"),
             genres=vm.get("genres") and [g["description"] for g in vm["genres"]] or
-                   (sd.get("genre") and sd["genre"].split(", ")),
+                   split_genres(sd.get("genre")),
             tags=sd.get("tags"),
             release_date=(vm.get("release_date") or {}).get("date"),
             meta={
@@ -452,7 +465,7 @@ def collect_steam(con, date):
             con, "steam", aid, name=row.get("name") or sd.get("name"),
             name_cn=cn_names.get(aid),
             developer=sd.get("developer") or row.get("developer"),
-            genres=sd.get("genre") and sd["genre"].split(", "),
+            genres=split_genres(sd.get("genre")),
             tags=sd.get("tags"),
             release_date=(vm.get("release_date") or {}).get("date"),
         )
