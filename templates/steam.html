@@ -643,7 +643,7 @@ async function openIndieDetail(gid){
     if(g.release_date)kv.push(['发售日',esc(g.release_date)]);
     if(g.desc_cn)kv.push(['简介','<span style="color:var(--muted);font-size:12.5px">'+esc(g.desc_cn.slice(0,300))+'</span>']);
     $('modal-body').innerHTML=`<h2 style="margin:0 0 6px;font-size:18px">${esc(g.name_cn||g.name)}</h2>
-      <div style="font-size:12px;color:var(--dim);margin-bottom:12px">${esc(g.name)}</div>
+      ${g.name_cn&&g.name_cn!==g.name?`<div style="font-size:12px;color:var(--dim);margin-bottom:12px">${esc(g.name)}</div>`:''}
       <table>${kv.map(x=>`<tr><td style="color:var(--muted);width:120px">${x[0]}</td><td>${x[1]}</td></tr>`).join('')}</table>
       <div style="margin-top:14px"><a href="https://store.steampowered.com/app/${gid}" target="_blank" style="color:var(--accent);font-size:13px">Steam 商店页 ↗</a></div>`;
   }catch(e){$('modal-body').innerHTML='<div class="empty-tip">加载失败</div>'}
@@ -693,7 +693,7 @@ async function openIndieDev(dev){
       <table><tr><th>游戏</th><th>发售</th><th>价格</th><th>评分数</th><th>好评率</th><th>峰值在线</th><th>商店</th></tr>${
         j.games.map(g=>`<tr>
           <td><a href="#" onclick="return openIndieDetail('${g.game_id}')" style="color:var(--accent)">${esc(g.name_cn||g.name)}</a>
-              ${g.name_cn?`<div style="font-size:11px;color:var(--dim)">${esc(g.name)}</div>`:''}
+              ${g.name_cn&&g.name_cn!==g.name?`<div style="font-size:11px;color:var(--dim)">${esc(g.name)}</div>`:''}
               ${g.desc_cn?`<div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:360px">${esc(g.desc_cn.slice(0,110))}${g.desc_cn.length>110?'…':''}</div>`:''}</td>
           <td style="color:var(--dim);white-space:nowrap">${esc(g.release_date||'—')}</td>
           <td style="white-space:nowrap">${g.price==null?'<span style="color:var(--dim)" title="库内暂无该游戏价格（非免费）">—</span>':'$'+g.price}</td>
