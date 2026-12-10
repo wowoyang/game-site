@@ -52,6 +52,18 @@ tr:hover td{background:#1c2129}
 .pill.new{border-color:#3fb95066;color:var(--up)}
 .table-scroll{max-height:560px;overflow:auto;border:1px solid var(--border);border-radius:8px}
 .stats-row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+/* 内容切页（与首页 nav 同款）；.sv-view 默认隐藏，.active 显示 */
+nav.sv-tabs{display:flex;gap:8px;margin:0 0 18px;flex-wrap:wrap}
+nav.sv-tabs button{background:var(--card);border:1px solid var(--border);color:var(--muted);padding:8px 18px;border-radius:8px;cursor:pointer;font-size:14px;transition:.15s}
+nav.sv-tabs button:hover{color:var(--text);border-color:var(--accent)}
+nav.sv-tabs button.active{background:#1f6feb33;border-color:var(--accent);color:var(--accent);font-weight:600}
+.sv-view{display:none}
+.sv-view.active{display:block}
+.sv-view[data-sv="market"].active{display:block}
+/* 明细页顶部：当前筛选摘要条 */
+.sv-filter-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:13px}
+.sv-filter-bar b{color:var(--accent)}
+.sv-filter-bar a{color:var(--accent);cursor:pointer;text-decoration:underline dotted}
 .stat{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 14px;min-width:120px}
 .stat .num{font-size:20px;font-weight:700;color:var(--accent)}
 .stat .lbl{font-size:10px;color:var(--dim);margin-top:2px}
@@ -78,6 +90,17 @@ tr:hover td{background:#1c2129}
   <a class="back" href="/game">← 返回游戏趋势雷达</a> ｜ <a class="back" href="/game/wxgame" style="color:#07c160">💬 微信小游戏深研 →</a>
   <h1>🔬 Steam 全量深研 <span class="sub" id="uni-sub">全量游戏宇宙 · 官方 API 直接观测 · 无估算</span></h1>
 
+  <!-- 内容切页：一页一类内容，避免单页过长 -->
+  <nav class="sv-tabs" id="sv-tabs">
+    <button class="active" data-sv="market">📊 市场格局</button>
+    <button data-sv="events">📅 年度事件</button>
+    <button data-sv="hit">🎯 爆款周报</button>
+    <button data-sv="indie">🧩 独立游戏研究</button>
+    <button data-sv="detail">📋 全字段明细</button>
+  </nav>
+
+  <!-- ===== 切页 1：市场格局（筛选 + 统计 + 图表矩阵，图表基于本页样本）===== -->
+  <div class="sv-view active" data-sv="market">
   <div class="stats-row" id="sr-stats"></div>
 
   <div class="card">
@@ -127,10 +150,16 @@ tr:hover td{background:#1c2129}
     <div class="card"><h2>🏷️ 玩法标签份额 <span class="src">本页样本玩家投票覆盖</span></h2><div id="c-tags" class="chart"></div></div>
     <div class="card"><h2>🏭 厂商格局 <span class="src">按旗下游戏峰值在线合计 Top15（本页样本）</span></h2><div id="c-devs" class="chart"></div></div>
     <div class="card" style="grid-column:1/-1"><h2>🕸️ 厂商关系网络 <span class="src">开发商→发行商合作图 · 节点大小=合作款数 · 边宽=共同游戏数 · 点击节点看厂商全部游戏</span></h2><div id="c-relations" class="chart" style="height:640px"></div><div id="rel-legend" style="font-size:11px;color:var(--dim);padding:4px 8px 8px">加载中…</div></div>
-    <div class="card" style="grid-column:1/-1"><h2>📅 Steam 年度事件表 <span class="src">Valve 官方公告流（ISteamNews）真实观测 · 公告日+官方结束日 · 每日采集</span></h2><div id="events-body"><div class="loading">加载中…</div></div></div>
+  </div>
+  </div><!-- /sv-market -->
+
+  <!-- ===== 切页 2：年度事件（Valve 官方公告流）===== -->
+  <div class="sv-view" data-sv="events">
+    <div class="card"><h2>📅 Steam 年度事件表 <span class="src">Valve 官方公告流（ISteamNews）真实观测 · 公告日+官方结束日 · 每日采集</span></h2><div id="events-body"><div class="loading">加载中…</div></div></div>
   </div>
 
-  <!-- ═══ 爆款方向周报（独立/大厂分开；hit_report.py 每周一 09:00 生成）═══ -->
+  <!-- ===== 切页 3：爆款方向周报（独立/大厂分开；hit_report.py 每周一 09:00 生成）===== -->
+  <div class="sv-view" data-sv="hit">
   <div class="card" style="grid-column:1/-1" id="hit-card">
     <h2>🎯 爆款方向周报 <span class="src">近 180 天新发售 · 独立 / 大厂分开 · 全部真实观测（评论数=SteamSpy · 在线=Valve · 玩法方向=SteamSpy 玩家投票）· 每周一更新</span>
       <span style="float:right;font-size:13px;font-weight:400">
@@ -140,8 +169,10 @@ tr:hover td{background:#1c2129}
     </h2>
     <div id="hit-body"><div class="loading">加载中…</div></div>
   </div>
+  </div>
 
-  <!-- ═══ 独立游戏研究（Valve 自标 Indie 全量真实观测）═══ -->
+  <!-- ===== 切页 4：独立游戏研究（Valve 自标 Indie 全量真实观测）===== -->
+  <div class="sv-view" data-sv="indie">
   <div class="card" style="grid-column:1/-1"><h2>🧩 独立游戏研究 <span class="src" id="indie-src">Valve 官方 genres 自标 Indie · 评分数=规模代理 · 全部真实观测</span></h2><div id="indie-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px"></div></div>
   <div class="grid-2">
     <div class="card"><h2>👑 独立游戏规模榜 Top20 <span class="src">按 Steam 评分数（≈玩家规模真实代理）· 好评率并列</span></h2><div id="indie-top" style="max-height:560px;overflow-y:auto"></div></div>
@@ -155,13 +186,18 @@ tr:hover td{background:#1c2129}
     <div class="card"><h2>🏅 头部独立厂商 <span class="src">按旗下游戏评分数合计 Top15（条内=款数·平均好评率）</span></h2><div id="indie-devs" style="max-height:520px;overflow-y:auto"></div></div>
     <div class="card"><h2>🕰️ 长青验证 <span class="src">发售 5 年+ 且当前峰值在线 >1000 的独立游戏</span></h2><div id="indie-evergreen" style="max-height:520px;overflow-y:auto"></div></div>
   </div>
+  </div><!-- /sv-indie -->
 
+  <!-- ===== 切页 5：全字段明细（与「市场格局」共享同一筛选/排序/分页状态）===== -->
+  <div class="sv-view" data-sv="detail">
+  <div class="sv-filter-bar" id="detail-filter-bar"><span>当前筛选：</span><b id="detail-filter-text">加载中…</b><a id="detail-goto-filter">→ 去修改筛选</a></div>
   <div class="card">
     <h2>📋 全字段明细 <span class="src">全量宇宙 · 服务端排序分页 · 点列头排序 · 点游戏名开详情</span></h2>
     <div class="table-scroll"><table id="t-detail"></table></div>
     <div class="pager" id="pager"></div>
-    <div class="legend-note">强度 = 近两周平均游玩时长 ÷ 历史平均（&gt;1 = 近期热度高于历史）；拥有量取 SteamSpy 区间中值仅用于排序/散点大小；图表基于当前页 50 款样本聚合。全部底层字段为官方 API 直接观测（Valve 官方榜 / appdetails / SteamSpy）。</div>
+    <div class="legend-note">强度 = 近两周平均游玩时长 ÷ 历史平均（&gt;1 = 近期热度高于历史）；拥有量取 SteamSpy 区间中值仅用于排序/散点大小；图表基于当前页 50 款样本聚合。全部底层字段为官方 API 直接观测（Valve 官方榜 / appdetails / SteamSpy）。本表与「📊 市场格局」页共享同一筛选、排序、分页状态（切换页签不丢）。</div>
   </div>
+  </div><!-- /sv-detail -->
 </div>
 
 <div id="modal-mask" onclick="if(event.target===this)closeModal()">
@@ -267,6 +303,18 @@ function renderStats(j){
     '<div class="stat"><div class="num">'+(mp==null?'—':'$'+mp)+'</div><div class="lbl">价格中位(本页)</div></div>'+
     '<div class="stat"><div class="num">'+(mh==null?'—':mh.toFixed(1)+'h')+'</div><div class="lbl">两周均时中位(本页)</div></div>';
   $('f-count').innerHTML='命中 <b>'+fmt(j.total)+'</b> 款 · 第 '+(j.page+1)+'/'+Math.max(1,Math.ceil(j.total/j.size))+' 页';
+  // 明细页顶部的筛选摘要（与筛选器同源：STATE）
+  const SCOPE_TXT={active:'活跃游戏',ranked:'官方榜 Top100',all:'全量宇宙',indie:'🧩 独立游戏',aaa:'🏢 3A 游戏'};
+  const parts=[];
+  if(STATE.scope!=='all')parts.push(SCOPE_TXT[STATE.scope]||STATE.scope);
+  if(STATE.genres.size)parts.push('类型 '+[...STATE.genres].join('/'));
+  if(STATE.tags.size)parts.push('标签 '+[...STATE.tags].join('/'));
+  if(STATE.devs.size)parts.push('厂商 '+[...STATE.devs].join('/'));
+  if(STATE.year)parts.push(STATE.year+' 年');
+  if(STATE.price)parts.push('价格档 '+({free:'免费',paid:'付费',p20:'≤$20',p40:'$20-40','p40+':'$40+'}[STATE.price]||STATE.price));
+  if(STATE.score)parts.push('好评率 ≥'+STATE.score+'%');
+  if(STATE.search)parts.push('搜索「'+STATE.search+'」');
+  $('detail-filter-text').textContent=parts.length?parts.join(' · ')+' · 命中 '+fmt(j.total)+' 款':'无筛选（全量宇宙）· 命中 '+fmt(j.total)+' 款';
 }
 
 const COLS=[
@@ -452,6 +500,27 @@ function openDetail(gameId){
 }
 function closeModal(){$('modal-mask').classList.remove('show')}
 boot();
+
+/* ===== 内容切页 =====
+ * 一页一类内容。图表在 display:none 容器里初始化会空白（ECharts 测不到尺寸），
+ * 所以切到可见时 dispatch resize；市场格局页是默认页，首次加载即可见，无需特殊处理。
+ * 支持 #events / #hit / #indie / #detail 深链，切换时写回 hash 便于分享。 */
+const SV_NAMES={market:'市场格局',events:'年度事件',hit:'爆款周报',indie:'独立游戏研究',detail:'全字段明细'};
+let SV_CUR='market';
+function svSwitch(v,fromHash){
+  if(!SV_NAMES[v])v='market';
+  SV_CUR=v;
+  document.querySelectorAll('#sv-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.sv===v));
+  document.querySelectorAll('.sv-view').forEach(x=>x.classList.toggle('active',x.dataset.sv===v));
+  // 容器从 display:none 变可见后再 resize，ECharts 才能量到真实宽高
+  requestAnimationFrame(()=>{window.dispatchEvent(new Event('resize'));requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')))});
+  if(!fromHash&&location.hash!=='#'+v){try{history.replaceState(null,'','#'+v)}catch(e){location.hash=v}}
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+document.querySelectorAll('#sv-tabs button').forEach(b=>b.onclick=()=>svSwitch(b.dataset.sv));
+$('detail-goto-filter').onclick=()=>svSwitch('market');
+window.addEventListener('hashchange',()=>svSwitch((location.hash||'').replace('#',''),true));
+svSwitch((location.hash||'').replace('#','')||'market',true);
 // ── 厂商关系网络（独立数据源，不随筛选联动）──
 (async()=>{
   try{
