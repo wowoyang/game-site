@@ -265,6 +265,7 @@ h3 .gcn{font-size:15px}
     <div id="nr-panel-released">
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <span class="src">Steam官方搜索接口（Released_DESC）· 每日 8:05 采集</span>
+      <span class="src" id="nr-scope-note" style="display:none"></span>
       <span class="seg" id="nr-days">
         <button data-d="3" class="active">3天</button><button data-d="7">7天</button><button data-d="14">14天</button>
       </span>
@@ -629,6 +630,19 @@ function nrHeat(c,max){
   const t=Math.min(1,Math.sqrt(c/(max||1)));
   return `rgba(74,222,128,${0.12+t*0.88})`;
 }
+/* 口径断点标注（2026-10-12）：断点前=SteamSpy 全量扫描（仅含达到拥有者阈值的游戏，数量偏少）；
+ * 断点后=Valve 搜索逐日采集（全量）。当前列表只要含断点前的游戏就显示提示。
+ * 这解释了「10 月及更早新发售很少」——是口径差异，不是真实的市场变化。 */
+function nrScopeNote(j){
+  const el=$('nr-scope-note'); if(!el){return}
+  const CUT='2026-10-12';
+  const days=(j.by_day||[]).map(d=>d.date).filter(Boolean).sort();
+  // 前端范围选择最大 14 天，断点距今已远，列表只可能是「全在断点后」或「全在断点前」两种
+  if(!days.length || days[days.length-1]>=CUT){el.style.display='none';el.innerHTML='';return}
+  el.style.display='';
+  el.innerHTML='⚠ 口径提示：以下日期早于 <b>2026-10-12</b>，库内数据来自 SteamSpy 全量扫描，<b>只含达到拥有者阈值的游戏</b>，款数系统性偏少于 Valve 官方计数（本站实测：断点前多数日期仅 1~4 款，断点后多数日期数十款），不代表当日真实发售量。逐年趋势请看「历年同期对比」。';
+  el.title='2026-10-12 起采集器改为 Valve 官方搜索接口逐日采集（全量）；此前为 SteamSpy 全量扫描，仅收录达到拥有者阈值的游戏。';
+}
 /* 历年同期横向对比卡：Valve 官方逐日计数（valve_daily_counts 表），±2 天窗口；不估算 */
 function nrRenderYoy(y){
   const el=$('nr-yoy');
@@ -755,6 +769,9 @@ async function loadNewRel(days,keepDays){
       cov=`<div class="src" style="margin:2px 0 6px">🔎 采集覆盖自检（${c.date}）：库内 ${c.db_count} / Valve 官方 ${c.valve_count}（${complete}）${pct?` = ${pct}%`:''}</div>`;
     }
     NR_DATA={by_day:j.by_day,cov};
+    // 口径断点标注：库内 2026-10-12 之前来自 SteamSpy 全量扫描（仅含达到拥有者阈值的游戏），
+    // 之后为 Valve 搜索逐日采集（全量）。跨过断点的视图必须提示，避免把口径差误读为真实变化。
+    nrScopeNote(j);
     // AI 披露覆盖提示：有未抓取的游戏时明示，避免把「没标签」误读为「无 AI」
     const allG=(j.by_day||[]).flatMap(x=>x.games);
     const aiHas=allG.filter(g=>g.ai&&g.ai.flag===1).length, aiNone=allG.filter(g=>g.ai&&g.ai.flag===0).length, aiUnk=allG.length-aiHas-aiNone;
