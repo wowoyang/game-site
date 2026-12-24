@@ -180,6 +180,46 @@ nav.sv-tabs button.active{background:#1f6feb33;border-color:var(--accent);color:
   <!-- ===== 切页 4：独立游戏研究（Valve 自标 Indie 全量真实观测）===== -->
   <div class="sv-view" data-sv="indie">
   <div class="card" style="grid-column:1/-1"><h2>🧩 独立游戏研究 <span class="src" id="indie-src">Valve 官方 genres 自标 Indie · 评分数=规模代理 · 全部真实观测</span></h2><div id="indie-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px"></div></div>
+
+  <!-- ═══ 类型 × 畅销度（12-11 新增）：样本用 games 表 SteamSpy 评论数（5.85 万款），比下方规模榜的当日快照（约 4.7 千款）大 12 倍 ═══ -->
+  <div class="card" style="grid-column:1/-1" id="ig-hero">
+    <h2>🎲 类型 × 畅销度 <span class="src">Valve 官方类型 · 规模=累计评论数（非销量）· 每类型 ≥1,000 评比例 ÷ 全池比例 = lift</span></h2>
+    <div id="ig-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px"></div>
+    <div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;align-items:start" id="ig-main">
+      <div id="c-ig-genres" class="chart" style="height:380px"></div>
+      <div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">类型规模结构 <span class="src">款数占比 vs 评论份额占比</span></div>
+        <div id="c-ig-share" style="height:380px"></div>
+      </div>
+    </div>
+    <div id="ig-genre-table" style="margin-top:6px"></div>
+    <div id="ig-rep" style="margin-top:14px"></div>
+    <div class="legend-note" id="ig-note"></div>
+  </div>
+
+  <div class="grid-2" id="ig-row-2">
+    <div class="card"><h2>📉 规模长尾 <span class="src">评论数分桶：多少款游戏拿走多少评论</span></h2><div id="c-ig-buckets" class="chart"></div><div id="ig-buckets-note" style="font-size:11.5px;color:var(--muted);padding:4px 8px 0"></div></div>
+    <div class="card"><h2>🤝 发行模式 × 畅销度 <span class="src">自发行（开发商=发行商）vs 外部发行</span></h2><div id="c-ig-pub" class="chart"></div><div id="ig-pub-note" style="font-size:11.5px;color:var(--muted);padding:4px 8px 0"></div></div>
+  </div>
+  <div class="grid-2" id="ig-row-3">
+    <div class="card"><h2>🏷️ 定价 × 畅销度 <span class="src">相关不是因果：贵的游戏 lift 高，更可能是「有把握的产品才敢定高价」</span></h2><div id="c-ig-price" class="chart"></div><div id="ig-price-note" style="font-size:11.5px;color:var(--muted);padding:4px 8px 0"></div></div>
+    <div class="card"><h2>📅 同龄规模趋势 <span class="src">发售已满 2 年的游戏 · 按发售年</span></h2><div id="c-ig-years" class="chart"></div><div id="ig-years-note" style="font-size:11.5px;color:var(--muted);padding:4px 8px 0"></div></div>
+  </div>
+  <div class="card" style="grid-column:1/-1">
+    <details id="ig-tags-wrap"><summary style="cursor:pointer;font-weight:600;font-size:14px">🏷️ 玩法标签 × 畅销度 <span class="src" id="ig-tags-summary"></span></summary>
+      <div class="grid-2" style="margin-top:10px">
+        <div><div style="font-size:12.5px;font-weight:600;margin-bottom:4px">最易上量</div><div id="c-ig-tags-top" style="height:300px"></div></div>
+        <div><div style="font-size:12.5px;font-weight:600;margin-bottom:4px">最难上量</div><div id="c-ig-tags-bot" style="height:300px"></div></div>
+      </div>
+      <div class="legend-note" id="ig-tags-note"></div>
+    </details>
+  </div>
+  <div class="card" style="grid-column:1/-1">
+    <details><summary style="cursor:pointer;font-weight:600;font-size:14px">🔎 口径与稳健性对照 <span class="src">新旧两个评论数口径、稳定子集复核</span></summary>
+      <div id="ig-stable" style="margin-top:10px"></div>
+      <div class="legend-note" id="ig-caveat" style="margin-top:8px"></div>
+    </details>
+  </div>
   <div class="grid-2">
     <div class="card"><h2>👑 独立游戏规模榜 Top20 <span class="src">按 Steam 评分数（≈玩家规模真实代理）· 好评率并列</span></h2><div id="indie-top" style="max-height:560px;overflow-y:auto"></div></div>
     <div class="card"><h2>⭐ 口碑分层 <span class="src">独立游戏好评率结构（对比全站样本）</span></h2><div id="c-indie-score" class="chart"></div><div id="indie-score-note" style="font-size:11px;color:var(--dim);padding:4px 8px"></div></div>
@@ -632,22 +672,28 @@ async function openIndieDetail(gid){
     if(!j.ok){$('modal-body').innerHTML='<div class="empty-tip">'+esc(j.msg||'未收录')+'</div>';return false}
     const g=j.game||j;
     const m=g.meta||{};
+    // userscore=0 是 SteamSpy 对「未返回评分」的占位脏值，不是真实的 0 分（该游戏可能已有数十万评论）
+    const usRaw=m.userscore;
+    const us=(usRaw!=null&&usRaw>0)?usRaw:null;
     const hist=(j.history||[]);
     const last=hist.length?hist[hist.length-1]:{};
+    const na=(txt,tip)=>`<span style="color:var(--dim);font-size:12px" title="${esc(tip)}">${txt}</span>`;
     const kv=[];
-    if(m.userscore!=null)kv.push(['好评率',m.userscore+'%']);
+    kv.push(['好评率',us!=null?us+'%':na('未返回','SteamSpy 未返回该游戏的好评率字段（不是 0 分，也不是没人评价）')]);
     if(m.positive!=null)kv.push(['👍/👎',fmt(m.positive)+' / '+fmt(m.negative)]);
     if(last.reviews_total!=null)kv.push(['累计评论',fmt(last.reviews_total)]);
     if(last.peak_in_game!=null)kv.push(['峰值在线',fmt(last.peak_in_game)]);
-    if(m.price_usd!=null)kv.push(['价格','$'+m.price_usd]);
+    kv.push(['价格',m.price_usd!=null?(m.price_usd===0?'免费':'$'+m.price_usd):na('未返回','SteamSpy 未返回该游戏的价格（不代表免费）')]);
     if(g.developer)kv.push(['开发商',esc(g.developer)]);
     if(g.publisher)kv.push(['发行商',esc(g.publisher)]);
     if(g.release_date)kv.push(['发售日',esc(g.release_date)]);
     if(g.desc_cn)kv.push(['简介','<span style="color:var(--muted);font-size:12.5px">'+esc(g.desc_cn.slice(0,300))+'</span>']);
     $('modal-body').innerHTML=`<h2 style="margin:0 0 6px;font-size:18px">${esc(g.name_cn||g.name)}</h2>
       ${g.name_cn&&g.name_cn!==g.name?`<div style="font-size:12px;color:var(--dim);margin-bottom:12px">${esc(g.name)}</div>`:''}
+      <div class="sub" style="margin-bottom:10px">独立游戏研究 · 游戏详情 · 库内真实观测</div>
       <table>${kv.map(x=>`<tr><td style="color:var(--muted);width:120px">${x[0]}</td><td>${x[1]}</td></tr>`).join('')}</table>
-      <div style="margin-top:14px"><a href="https://store.steampowered.com/app/${gid}" target="_blank" style="color:var(--accent);font-size:13px">Steam 商店页 ↗</a></div>`;
+      ${us==null?'<div style="font-size:11.5px;color:var(--dim);margin-top:8px">「未返回」= 数据源 SteamSpy 未提供该字段，本站不推算、不留空冒充 0。</div>':''}
+      <div style="margin-top:14px"><a href="https://store.steampowered.com/app/${gid}" target="_blank" rel="noopener" style="color:var(--accent);font-size:13px">Steam 商店页 ↗</a></div>`;
   }catch(e){$('modal-body').innerHTML='<div class="empty-tip">加载失败</div>'}
   return false;
 }
@@ -664,7 +710,7 @@ async function openIndieDev(dev){
     const j=await (await fetch('/game/api/steam/indie-dev?dev='+encodeURIComponent(dev))).json();
     if(!j.ok){$('modal-body').innerHTML='<div class="empty-tip">'+esc(j.msg||'未收录')+'</div>';return false}
     const F=n=>n==null?'—':fmt(n);
-    const usTxt=g=>g.userscore==null?'<span style="color:var(--dim)">无评分</span>':'<span style="color:'+(g.userscore>=90?'var(--accent)':g.userscore>=80?'#d29922':'#f87171')+'">'+g.userscore+'%</span>';
+    const usTxt=g=>g.userscore==null?'<span style="color:var(--dim);font-size:12px" title="SteamSpy 未返回该游戏的好评率字段（不是 0 分，也不是没人评价）">未返回</span>':'<span style="color:'+(g.userscore>=90?'var(--accent)':g.userscore>=80?'#d29922':'#f87171')+'">'+g.userscore+'%</span>';
     const stat=(v,l,t)=>`<div class="item"><div class="k">${l}${t?` <span title="${esc(t)}" style="cursor:help">ⓘ</span>`:''}</div><div style="font-size:19px;font-weight:700;color:var(--accent)">${v}</div></div>`;
     const chip=(txt,tip,cls)=>`<span class="dev-chip ${cls||''}"${tip?` title="${esc(tip)}"`:''}>${esc(txt)}</span>`;
     // 发行关系：只陈述库内观测到的 publisher 字段，不做解读
@@ -681,7 +727,7 @@ async function openIndieDev(dev){
       <div class="kv dev-kv">
         ${stat(F(j.n_games),'在库独立游戏款数','Valve 自标 Indie 且有评分的游戏')}
         ${stat(F(j.total_reviews),'累计评分数','旗下游戏评论数合计（规模代理指标）')}
-        ${stat(j.avg_us==null?'—':j.avg_us+'%','平均好评率',`仅 ${j.n_rated} 款有真实评分参与平均；无评分/脏值不计`)}
+        ${stat(j.avg_us==null?'未返回':j.avg_us+'%','平均好评率',`仅 ${j.n_rated} 款有 SteamSpy 返回的好评率参与平均；未返回的不计`)}
         ${stat(F(j.ccu_now),'当前在线合计','旗下游戏当前同时在线人数之和')}
         ${stat(F(j.peak_max),'历史峰值在线','旗下单款最高历史同时在线')}
         ${stat(span,'库内发售年份跨度','旗下游戏最早～最晚发售年份（库内观测，非厂商成立年份）')}
@@ -698,7 +744,7 @@ async function openIndieDev(dev){
               ${g.name_cn&&g.name_cn!==g.name?`<div style="font-size:11px;color:var(--dim)">${esc(g.name)}</div>`:''}
               ${g.desc_cn?`<div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:360px">${esc(g.desc_cn.slice(0,110))}${g.desc_cn.length>110?'…':''}</div>`:''}</td>
           <td style="color:var(--dim);white-space:nowrap">${esc(g.release_date||'—')}</td>
-          <td style="white-space:nowrap">${g.price==null?'<span style="color:var(--dim)" title="库内暂无该游戏价格（非免费）">—</span>':'$'+g.price}</td>
+          <td style="white-space:nowrap">${g.price==null?'<span style="color:var(--dim);font-size:12px" title="SteamSpy 未返回该游戏的价格（不代表免费）">未返回</span>':(g.price===0?'免费':'$'+g.price)}</td>
           <td>${F(g.reviews_total)}</td><td>${usTxt(g)}</td>
           <td>${g.peak_in_game?'<span title="历史最高同时在线（本站快照观测）">'+F(g.peak_in_game)+'</span>':'<span style="color:var(--dim)" title="该游戏未采集到历史峰值数据（非 0）">—</span>'}</td>
           <td><a href="${g.store_url}" target="_blank" rel="noopener" style="color:var(--accent);white-space:nowrap;font-size:12px">Steam ↗</a></td>
@@ -712,7 +758,7 @@ window.openIndieDev=openIndieDev;
 try{
   const j=await (await fetch('/game/api/steam/indie-research')).json();
   if(!j.ok) return;
-  $('indie-src').textContent=`Valve 官方 genres 自标 Indie · ${fmt(j.universe)} 款全量（${fmt(j.n_rated)} 款有真实评分 / ${fmt(j.n_unrated)} 款无评分不计入口碑）· 快照 ${j.date} · 全部真实观测`;
+  $('indie-src').textContent=`Valve 官方 genres 自标 Indie · ${fmt(j.universe)} 款全量（${fmt(j.n_rated)} 款有好评率 / ${fmt(j.n_unrated)} 款 SteamSpy 未返回好评率，不计入口碑统计）· 快照 ${j.date} · 全部真实观测`;
   // 概览指标卡
   const n95=j.score_bands.find(b=>b.band.startsWith('95'))?.n||0;
   const nAll=j.score_bands.reduce((s,b)=>s+b.n,0);
@@ -720,13 +766,13 @@ try{
   const topDev=j.top_devs[0];
   $('indie-stats').innerHTML=[
     ['独立游戏总量',fmt(j.universe),'Valve 自标 Indie'],
-    ['有真实评分',fmt(j.n_rated),`占 ${Math.round(j.n_rated*100/j.universe)}%（${fmt(j.n_unrated)} 款无评分不纳入）`],
+    ['有好评率',fmt(j.n_rated),`占 ${Math.round(j.n_rated*100/j.universe)}%（${fmt(j.n_unrated)} 款 SteamSpy 未返回好评率，不纳入）`],
     ['好评率 95%+',fmt(n95),`占有评分 ${Math.round(n95*100/nAll)}%`],
     ['免费款',fmt(free),'定价 $0'],
     ['规模最大独立厂商',esc(topDev?topDev.dev:'—'),`${topDev.games} 款 · 累计 ${fmt(topDev.rev)} 评 · 均分 ${topDev.avg_us}%`]
   ].map(x=>`<div class="stat"><div style="font-size:17px;font-weight:700;color:var(--accent)">${x[1]}</div><div style="font-size:12px;color:var(--muted)">${x[0]}</div><div style="font-size:11px;color:var(--dim)">${x[2]}</div></div>`).join('');
   // 规模榜 Top20
-  const usTxt=g=>g.userscore>0?g.userscore+'%':'<span style="color:var(--dim)">无评分</span>';
+  const usTxt=g=>g.userscore>0?g.userscore+'%':'<span style="color:var(--dim);font-size:12px" title="SteamSpy 未返回该游戏的好评率字段（不是 0 分，也不是没人评价）">未返回</span>';
   $('indie-top').innerHTML=`<table><tr><th>#</th><th>游戏</th><th>评分数</th><th>好评率</th><th>厂商</th><th>发售</th></tr>${
     j.top_reviews.map((g,i)=>`<tr><td>${i+1}</td><td><a href="#" onclick="return openIndieDetail('${g.game_id}')" style="color:var(--accent)">${esc(g.name_cn||g.name)}</a></td><td>${fmt(g.reviews_total)}</td><td>${usTxt(g)}</td><td style="color:var(--muted)">${esc(g.developer||'—')}</td><td style="color:var(--dim)">${esc(g.release_date||'—')}</td></tr>`).join('')}</table>`;
   // 口碑分层
@@ -737,7 +783,7 @@ try{
       label:{show:true,position:'top',color:'#8b949e',fontSize:11,formatter:p=>fmt(p.value)}}]});
   $('indie-score-note').textContent=`口碑呈"金字塔"结构：95%+ 带仅 ${fmt(n95)} 款（${nAll?Math.round(n95*100/nAll):0}%），但规模榜 Top20 里 95%+ 占 ${j.top_reviews.filter(g=>g.userscore>=95).length} 席——高分≠小众，头部独立游戏几乎都是口碑神作。`;
   // 价格结构
-  chartOf('c-indie-price').setOption({tooltip:{trigger:'axis',formatter:p=>`${p[0].name}<br>数量 ${fmt(p[0].value)} 款（${fmt(j.price_bands[p[0].dataIndex].n_rated)} 款有评分）<br>平均好评率 ${p[1].value==null?'无评分数据':p[1].value+'%'}`},
+  chartOf('c-indie-price').setOption({tooltip:{trigger:'axis',formatter:p=>`${p[0].name}<br>数量 ${fmt(p[0].value)} 款（${fmt(j.price_bands[p[0].dataIndex].n_rated)} 款有评分）<br>平均好评率 ${p[1].value==null?'该价位均未返回好评率':p[1].value+'%'}`},
     legend:{data:['款数','平均好评率'],textStyle:{color:'#8b949e',fontSize:11}},
     grid:{left:8,right:8,top:36,bottom:8,containLabel:true},
     xAxis:{type:'category',data:j.price_bands.map(b=>b.band),axisLabel:{color:'#8b949e'}},
@@ -756,7 +802,7 @@ try{
   const devName=d=>{const n=String(d.dev||'');const short=n.length>34?n.slice(0,32)+'…':n;
     return `<a href="#" class="dev-link" data-dev="${esc(n)}" title="${esc(n)} · 点击看厂商详情" style="color:var(--accent)">${esc(short)}</a>`};
   $('indie-devs').innerHTML=`<table><tr><th>厂商</th><th>款数</th><th>累计评分数</th><th>平均好评率</th></tr>${
-    j.top_devs.map(d=>`<tr><td>${devName(d)}</td><td>${d.games}</td><td>${fmt(d.rev)}</td><td>${d.avg_us==null?'无评分':d.avg_us+'%'}</td></tr>`).join('')}</table>`;
+    j.top_devs.map(d=>`<tr><td>${devName(d)}</td><td>${d.games}</td><td>${fmt(d.rev)}</td><td>${d.avg_us==null?'<span style="color:var(--dim);font-size:12px" title="旗下游戏均无 SteamSpy 返回的好评率">未返回</span>':d.avg_us+'%'}</td></tr>`).join('')}</table>`;
   $('indie-devs').querySelectorAll('a.dev-link').forEach(a=>{
     a.addEventListener('click',ev=>{ev.preventDefault();openIndieDev(a.dataset.dev);return false;});
   });
@@ -774,7 +820,7 @@ function hitGameRow(g){
   const tags=(g.tags_top||[]).map(t=>`<span class="pill">${esc(t[0])}</span>`).join('');
   const ccu=g.ccu!=null?fmt(g.ccu):'—', g7=g.rev_7d!=null?`<span style="color:#7ee787">+${fmt(g.rev_7d)}</span>`:'—';
   return `<tr><td><a href="#" onclick="return openIndieDetail('${g.id}')" style="color:var(--accent)">${esc(g.name)}</a>${g.name_cn?`<div class="src">${esc(g.name_cn)}</div>`:''}</td>
-    <td class="src">${esc(g.pub||'')}</td><td>${fmt(g.reviews)}</td><td>${g.userscore>0?g.userscore+'%':'<span class="src">无评分</span>'}</td>
+    <td class="src">${esc(g.pub||'')}</td><td>${fmt(g.reviews)}</td><td>${g.userscore>0?g.userscore+'%':'<span class="src" title="SteamSpy 未返回该游戏的好评率字段（不是 0 分）">未返回</span>'}</td>
     <td>${ccu}</td><td>${g7}</td><td>${g.price==null?'—':g.price===0?'免费':'$'+g.price}</td><td>${tags||'<span class="src">—</span>'}</td></tr>`;
 }
 function hitTierHtml(rep,key){
@@ -827,6 +873,185 @@ async function loadHitReport(week){
   }catch(e){$('hit-body').innerHTML='<div class="empty-tip">周报加载失败</div>';console.error('hit-report',e)}
 }
 loadHitReport();
+
+/* ═══════════ 类型 × 畅销度 + 新维度（12-11）═══════════
+   独立于上面的 indie-research 加载块：本块出错不影响已验收的旧图。
+   数据源 /game/api/steam/indie-genres；规模=累计评论数（非销量）；全部真实观测。
+   图表一律经 chartOf() 创建：自动登记进 CHARTS，切页/窗口变化时随之 resize。 */
+function igLiftColor(l){                         // lift 着色：>1 偏绿、<1 偏红、接近 1 灰
+  if(l==null) return '#8a93a6';
+  if(l>=2)   return '#34d399';
+  if(l>=1.3) return '#6ee7b7';
+  if(l>=1.1) return '#a7f3d0';
+  if(l>0.9)  return '#c9d1e0';
+  if(l>0.7)  return '#fca5a5';
+  return '#f87171';
+}
+function igBar(id,names,vals,colors,extra){
+  const c=chartOf(id); if(!c) return null;
+  const o={animation:false,tooltip:Object.assign({trigger:'axis',axisPointer:{type:'shadow'}},(extra&&extra.tooltip)||{}),
+    grid:{left:8,right:56,top:10,bottom:8,containLabel:true},
+    xAxis:{type:'value',show:false,max:extra&&extra.max!=null?extra.max:null},
+    yAxis:{type:'category',data:names,inverse:true,axisTick:{show:false},axisLine:{show:false},
+      axisLabel:{color:'#aeb8cc',fontSize:12,width:extra&&extra.labelWidth||110,overflow:'truncate'}},
+    series:[{type:'bar',data:vals.map((v,i)=>({value:v,itemStyle:{color:colors[i],borderRadius:[0,4,4,0]}})),
+      barMaxWidth:26,label:{show:true,position:'right',color:'#e6edf7',fontSize:12,formatter:p=>extra&&extra.fmt?extra.fmt(p.value):p.value}}]};
+  c.setOption(o,true); return c;
+}
+async function loadIndieGenres(){
+  let j;
+  try{ j=await (await fetch('/game/api/steam/indie-genres')).json(); }
+  catch(e){ $('ig-note').textContent='类型 × 畅销度加载失败'; return; }
+  if(!j.ok||!j.genres){ $('ig-note').textContent='类型 × 畅销度无数据'; return; }
+  const pc=x=>(x*100).toFixed(1)+'%';
+  const pc0=x=>Math.round(x*100)+'%';
+  const base=j.base_k1_rate;
+  const G=j.genres;
+  // ── KPI：长尾结构一眼看懂 ──
+  const b20=j.rev_buckets.find(b=>b.label==='20K+');
+  const tot=j.rev_total;
+  $('ig-kpis').innerHTML=[
+    ['样本独立游戏',fmt(j.n),'有评论数观测（SteamSpy）'],
+    ['评论中位数',j.rev_p50,'一半的游戏评论数 ≤ 此值'],
+    ['≥1,000 评',fmt(j.hit_1k),`仅 ${pc0(j.hit_1k/j.n)} 的游戏`],
+    ['≥10,000 评',fmt(j.hit_10k),`仅 ${(j.hit_10k/j.n*100).toFixed(1)}%`],
+    ['20K+ 评款占比',(b20.n/j.n*100).toFixed(1)+'%',`${b20.n} 款拿走 ${(b20.sum/tot*100).toFixed(0)}% 的评论`],
+  ].map(x=>`<div class="stat"><div style="font-size:17px;font-weight:700;color:var(--accent)">${x[1]}</div><div style="font-size:12px;color:var(--muted)">${x[0]}</div><div style="font-size:11px;color:var(--dim)">${x[2]}</div></div>`).join('');
+  // ── 主图：每类型 ≥1K 评比例（=畅销命中率），基准线=全池 ──
+  const gs=[...G].sort((a,b)=>a.all.k1_rate-b.all.k1_rate);
+  chartOf('c-ig-genres').setOption({animation:false,
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{
+      const d=gs[p[0].dataIndex]; const a=d.all,s=d.solo;
+      return `<b>${esc(d.g)}</b><br>含该类型 ${fmt(a.n)} 款 · ≥1K 评 ${fmt(a.k1)} 款（${pc(a.k1_rate)}）<br>lift <b>${a.lift_1k.toFixed(2)}×</b>（全池 ${pc(base)}）<br>≥10K 评 ${fmt(a.k10)} 款（${pc(a.k10_rate)}）<br>评论中位 ${a.p50} · 均好评 ${a.avg_us==null?'—':a.avg_us+'%'}${s?`<br><span style="color:#8a93a6">仅此一类型（排他口径）：${fmt(s.n)} 款 · ≥1K 率 ${pc(s.k1_rate)}</span>`:''}`}},
+    grid:{left:8,right:70,top:14,bottom:26,containLabel:true},
+    xAxis:{type:'value',axisLabel:{color:'#8a93a6',formatter:v=>(v*100).toFixed(0)+'%'},splitLine:{lineStyle:{color:'#1d2536'}}},
+    yAxis:{type:'category',data:gs.map(d=>d.g),axisTick:{show:false},axisLine:{show:false},axisLabel:{color:'#aeb8cc',fontSize:12.5}},
+    series:[
+      {type:'bar',barMaxWidth:24,data:gs.map(d=>({value:d.all.k1_rate,itemStyle:{color:igLiftColor(d.all.lift_1k),borderRadius:[0,4,4,0]}})),
+       label:{show:true,position:'right',color:'#e6edf7',fontSize:12,formatter:p=>pc(p.value)+'  ·  '+gs[p.dataIndex].all.lift_1k.toFixed(2)+'×'}},
+      {type:'line',markLine:{silent:true,symbol:'none',lineStyle:{color:'#f0b429',type:'dashed',width:1.5},label:{color:'#f0b429',formatter:'全池 '+pc(base),position:'insideEndTop'},data:[{xAxis:base}]},data:[]}
+    ]},true);
+  // ── 类型结构：款数份额 vs 评论份额 ──
+  const sh=[...G].sort((a,b)=>b.all.sum-a.all.sum);
+  chartOf('c-ig-share').setOption({animation:false,
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{
+      const d=sh[p[0].dataIndex],i=p[0].dataIndex;
+      const a=p.series[0].value,b=p.series[1].value;
+      return `<b>${esc(d.g)}</b><br>款数份额 ${a.toFixed(1)}% · 评论份额 ${b.toFixed(1)}%<br>评论份额 ÷ 款数份额 = <b>${(b/a).toFixed(2)}×</b>${b>a?'（评论集中度高于平均）':'（评论集中度低于平均）'}`}},
+    legend:{data:['款数份额','评论份额'],textStyle:{color:'#aeb8cc',fontSize:11},top:0,itemWidth:12,itemHeight:8},
+    grid:{left:8,right:50,top:28,bottom:8,containLabel:true},
+    xAxis:{type:'value',axisLabel:{color:'#8a93a6',formatter:'{value}%'},splitLine:{lineStyle:{color:'#1d2536'}}},
+    yAxis:{type:'category',data:sh.map(d=>d.g),axisTick:{show:false},axisLine:{show:false},axisLabel:{color:'#aeb8cc',fontSize:12}},
+    series:[
+      {name:'款数份额',type:'bar',barMaxWidth:14,barGap:'20%',itemStyle:{color:'#3b4a68',borderRadius:[0,3,3,0]},data:sh.map(d=>+(d.all.n*100/j.n).toFixed(1))},
+      {name:'评论份额',type:'bar',barMaxWidth:14,itemStyle:{color:'#58a6ff',borderRadius:[0,3,3,0]},
+       label:{show:true,position:'right',color:'#e6edf7',fontSize:11,formatter:p=>p.value+'%'},data:sh.map(d=>+(d.all.sum*100/tot).toFixed(1))}
+    ]},true);
+  // ── 类型明细表：含该类型 vs 排他口径并列 ──
+  let igSel=null;
+  const repHtml=g=>{
+    const list=j.genre_top[g]||[];
+    if(!list.length) return '';
+    return `<div style="margin-top:10px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 14px" id="ig-rep-box">
+      <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">🏆 「${esc(g)}」头部代表作 <span class="src">按评论数 · 点名称开详情 · 头部游戏多数跨多个类型，同一款会出现在多个类型下</span></div>
+      <table><tr><th>#</th><th>游戏</th><th>评论数</th><th>好评率</th><th>价格</th><th>发售</th><th>商店</th></tr>
+      ${list.map((x,i)=>`<tr><td>${i+1}</td><td><a href="#" data-ig-id="${x.id}" style="color:var(--accent)" title="查看详情">${esc(x.name)}</a>${x.en?`<span style="color:var(--dim);font-size:11px"> ${esc(x.en)}</span>`:''}</td><td>${fmt(x.rev)}</td><td>${x.us==null?'<span style="color:var(--dim);font-size:12px" title="SteamSpy 未返回该游戏的好评率字段（不是 0 分，也不是没人评价）">未返回</span>':x.us+'%'}</td><td>${x.price==null?'<span style="color:var(--dim);font-size:12px" title="SteamSpy 未返回该游戏的价格（不代表免费）">未返回</span>':(x.price===0?'免费':'$'+x.price)}</td><td style="color:var(--dim)">${esc(x.rd||'—')}</td><td><a href="https://store.steampowered.com/app/${x.id}" target="_blank" rel="noopener" style="color:var(--accent);white-space:nowrap;font-size:12px">Steam ↗</a></td></tr>`).join('')}</table></div>`;
+  };
+  const tableHtml=()=>`<div style="overflow-x:auto"><table><tr><th>类型</th><th>款数</th><th>≥1K 评</th><th>≥1K 率</th><th>lift</th><th>≥10K 率</th><th>评论中位</th><th>均好评</th><th>评论份额</th><th>仅此一类型 ≥1K 率</th></tr>
+    ${G.map(d=>{const a=d.all,s=d.solo;return `<tr data-ig-g="${esc(d.g)}" style="cursor:pointer;${igSel===d.g?'background:rgba(88,166,255,.10)':''}" title="点击看该类型头部代表作">
+      <td><b>${esc(d.g)}</b></td><td>${fmt(a.n)}</td><td>${fmt(a.k1)}</td><td style="color:${igLiftColor(a.lift_1k)};font-weight:600">${pc(a.k1_rate)}</td><td style="font-weight:700">${a.lift_1k.toFixed(2)}×</td><td>${pc(a.k10_rate)}</td><td>${a.p50}</td><td>${a.avg_us==null?'—':a.avg_us+'%'}</td><td>${(a.sum*100/tot).toFixed(1)}%</td><td>${s?pc(s.k1_rate)+' <span style="color:var(--dim)">('+fmt(s.n)+' 款)</span>':'—'}</td></tr>`}).join('')}</table></div>`;
+  $('ig-genre-table').innerHTML=tableHtml();
+  $('ig-genre-table').onclick=e=>{
+    const tr=e.target.closest('tr[data-ig-g]'); if(!tr) return;
+    igSel=(igSel===tr.dataset.igG)?null:tr.dataset.igG;
+    $('ig-genre-table').innerHTML=tableHtml();
+    $('ig-rep').innerHTML=igSel?repHtml(igSel):'';
+    if(igSel)$('ig-rep-box')&&$('ig-rep-box').scrollIntoView({block:'nearest',behavior:'smooth'});
+  };
+  $('ig-rep').onclick=e=>{
+    const a=e.target.closest('a[data-ig-id]'); if(!a) return;
+    e.preventDefault(); openIndieDetail(a.dataset.igId);
+  };
+  const topC=G.find(d=>d.g==='Casual'), mmo=G.find(d=>d.g==='Massively Multiplayer'), f2p=G.find(d=>d.g==='Free To Play');
+  const most=[...G].sort((a,b)=>b.all.n-a.all.n)[0];              // 供给量最大 = 款数最多
+  const easy=G.filter(d=>d.all.n>=2000).sort((a,b)=>b.all.k1_rate-a.all.k1_rate)[0];   // 款数≥2000 里 ≥1K 率最高
+  const hard=G.filter(d=>d.all.n>=2000).sort((a,b)=>a.all.k1_rate-b.all.k1_rate)[0];   // 款数≥2000 里 ≥1K 率最低
+  $('ig-note').innerHTML=`<b>怎么读：</b>条=该类型独立游戏中评论数达到 1,000 的比例（「畅销命中率」的代理）；虚线=全池 ${pc(base)}；lift=条 ÷ 虚线（&gt;1 更易上量，&lt;1 更难）。<br>
+    <b>本库观测：</b>${most?`供给量最大的类型是 ${most.g}（${fmt(most.all.n)} 款）。`:''}${easy&&hard&&easy!==most?`在款数 ≥2,000 的类型里，${easy.g} 最易上量（≥1K 率 ${pc(easy.all.k1_rate)}，lift ${easy.all.lift_1k.toFixed(2)}×），${hard.g} 最难（${pc(hard.all.k1_rate)}，lift ${hard.all.lift_1k.toFixed(2)}×），相差 ${(easy.all.k1_rate/hard.all.k1_rate).toFixed(1)} 倍。`:''}${topC&&hard&&hard.g!=='Casual'?`Casual 款数第二多（${fmt(topC.all.n)} 款）但 ≥1K 率只有 ${pc(topC.all.k1_rate)}。`:''}<b>供给多的类型并不更容易出量。</b>${mmo&&f2p?` MMO（${fmt(mmo.all.n)} 款）与 F2P（${fmt(f2p.all.n)} 款）lift 最高（${mmo.all.lift_1k.toFixed(2)}× / ${f2p.all.lift_1k.toFixed(2)}×），但 MMO 样本小、排他口径仅 ${fmt(mmo.solo?mmo.solo.n:0)} 款，参考价值有限。`:''}<br>
+    <b>口径：</b>Valve 官方 genres 自标 Indie 共 ${fmt(j.n)} 款有评论数；一款游戏可属多个类型（含该类型口径），「仅此一类型」为排他口径，两者并列。规模=累计评论数，<b>不是销量</b>（库内无销量；SteamSpy 拥有量仅覆盖 0.5% 不可用）。评论数=SteamSpy positive+negative，与下方规模榜的当日快照是同一数据源的不同观测时点，数字可能有小幅差异。<span style="color:#f0b429">lift 是相关性，不是因果：类型本身不决定销量，更多反映的是该赛道的作品质量、竞争密度与受众规模。</span>`;
+  // ── 规模长尾 ──
+  const B=j.rev_buckets;
+  chartOf('c-ig-buckets').setOption({animation:false,
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{
+      const i=p[0].dataIndex,b=B[i];
+      return `<b>${b.label} 评</b><br>款数 ${fmt(b.n)}（占 ${(b.n*100/j.n).toFixed(1)}%）<br>评论合计 ${fmt(b.sum)}（占 ${(b.sum*100/tot).toFixed(1)}%）<br>款均评论 ${Math.round(b.sum/b.n).toLocaleString()}`}},
+    legend:{data:['款数占比','评论份额'],textStyle:{color:'#aeb8cc',fontSize:11},top:0},
+    grid:{left:8,right:8,top:30,bottom:8,containLabel:true},
+    xAxis:{type:'category',data:B.map(b=>b.label),axisLabel:{color:'#aeb8cc'},axisTick:{show:false},axisLine:{lineStyle:{color:'#1d2536'}}},
+    yAxis:{type:'value',max:100,axisLabel:{color:'#8a93a6',formatter:'{value}%'},splitLine:{lineStyle:{color:'#1d2536'}}},
+    series:[
+      {name:'款数占比',type:'bar',barMaxWidth:34,itemStyle:{color:'#3b4a68',borderRadius:[4,4,0,0]},data:B.map(b=>+(b.n*100/j.n).toFixed(1))},
+      {name:'评论份额',type:'line',smooth:false,symbol:'circle',symbolSize:8,lineStyle:{color:'#f0b429',width:2},itemStyle:{color:'#f0b429'},
+       label:{show:true,color:'#f0b429',fontSize:11,formatter:p=>p.value+'%'},data:B.map(b=>+(b.sum*100/tot).toFixed(1))}
+    ]},true);
+  const lo3=B.slice(0,3).reduce((s,b)=>s+b.n,0);
+  $('ig-buckets-note').textContent=`款数占比是加总各桶（一款游戏只落一个桶）。本库观测：评论数 <200 的 ${fmt(lo3)} 款占 ${(lo3*100/j.n).toFixed(0)}% 的游戏，合计只占 ${(B.slice(0,3).reduce((s,b)=>s+b.sum,0)*100/tot).toFixed(1)}% 的评论；20K+ 的 ${b20.n} 款（${(b20.n*100/j.n).toFixed(1)}%）占 ${(b20.sum*100/tot).toFixed(0)}%。评论数高度集中于头部。`;
+  // ── 发行模式 ──
+  const P=j.publishing;
+  const selfP=P.find(p=>p.label==='自发行'), extP=P.find(p=>p.label==='外部发行');
+  const pubNames=P.map(p=>p.label);
+  igBar('c-ig-pub',pubNames,P.map(p=>p.k1_rate),P.map(p=>igLiftColor(p.lift_1k)),{max:Math.max(...P.map(p=>p.k1_rate))*1.5,
+    fmt:v=>(v*100).toFixed(1)+'%',labelWidth:80,
+    tooltip:{formatter:p=>{const d=P[p[0].dataIndex];return `<b>${esc(d.label)}</b><br>款数 ${fmt(d.n)}<br>≥1K 评 ${fmt(d.k1)} 款（${pc(d.k1_rate)}）· lift ${d.lift_1k.toFixed(2)}×<br>≥10K 评 ${fmt(d.k10)} 款 · 占全部 ≥10K 的 ${(d.k10_share*100).toFixed(1)}%<br>评论中位 ${d.p50} · 均好评 ${d.avg_us}%`}}});
+  $('ig-pub-note').innerHTML=`本库观测：外部发行的独立游戏 ≥1K 评比例 ${pc(extP.k1_rate)}（lift ${extP.lift_1k.toFixed(2)}×），自发行 ${pc(selfP.k1_rate)}（lift ${selfP.lift_1k.toFixed(2)}×），相差 ${(extP.k1_rate/selfP.k1_rate).toFixed(1)} 倍；但 ≥10K 评的头部里自发行仍占 ${(selfP.k10_share*100).toFixed(0)}%（${fmt(selfP.k10)} / ${fmt(j.hit_10k)} 款）——因为自发行基数大 ${(selfP.n/extP.n).toFixed(1)} 倍。<span class="src">另有 ${fmt(j.n_pub_unknown)} 款发行商字段为空未归类。「自发行」= Valve 登记的开发商与发行商字符串完全相同，未做关联公司归并。</span><span style="color:#f0b429">这是相关性：发行商更可能挑中本来就有卖相的游戏，不能解读为「找发行商就能提高成功率」。</span>`;
+  // ── 定价 ──
+  const PR=j.price_scale;
+  igBar('c-ig-price',PR.map(p=>p.label),PR.map(p=>p.k1_rate),PR.map(p=>igLiftColor(p.lift_1k)),{max:Math.max(...PR.map(p=>p.k1_rate))*1.5,
+    fmt:v=>(v*100).toFixed(1)+'%',labelWidth:70,
+    tooltip:{formatter:p=>{const d=PR[p[0].dataIndex];return `<b>${esc(d.label)}</b><br>款数 ${fmt(d.n)}<br>≥1K 评 ${fmt(d.k1)} 款（${pc(d.k1_rate)}）· lift ${d.lift_1k.toFixed(2)}×<br>评论中位 ${d.p50} · 好评率中位 ${d.p50_us}%`}}});
+  const cheap=PR.find(p=>p.label==='≤$5'), mid=PR.find(p=>p.label==='$15-25');
+  $('ig-price-note').innerHTML=`本库观测：≤$5 的 ${fmt(cheap.n)} 款 ≥1K 率仅 ${pc(cheap.k1_rate)}（lift ${cheap.lift_1k.toFixed(2)}×）；$15-25 为 ${pc(mid.k1_rate)}（lift ${mid.lift_1k.toFixed(2)}×）。<b>这不是「定高价就能卖好」</b>：更可能是反向因果——有预算、有把握的产品才敢定高价；低价档则涌入大量小型/练习作品。定价与规模在本库中无法区分因果方向。`;
+  // ── 同龄年份趋势 ──
+  const Y=j.by_year_scale, ym=j.year_meta;
+  chartOf('c-ig-years').setOption({animation:false,
+    tooltip:{trigger:'axis',formatter:p=>{const i=p[0].dataIndex,d=Y[i];return `<b>${d.y} 年发售</b>（已满 ${ym.min_age_days} 天）<br>样本 ${fmt(d.n)} 款<br>评论中位 ${d.p50}<br>评论 p90 ${fmt(d.p90)}<br>≥1K 率 ${(d.k1_rate*100).toFixed(1)}%（≥10K：${d.k10} 款）`}},
+    legend:{data:['评论中位数','评论 p90'],textStyle:{color:'#aeb8cc',fontSize:11},top:0},
+    grid:{left:8,right:16,top:30,bottom:8,containLabel:true},
+    xAxis:{type:'category',data:Y.map(d=>d.y),axisLabel:{color:'#aeb8cc'},axisTick:{show:false},axisLine:{lineStyle:{color:'#1d2536'}}},
+    yAxis:{type:'log',axisLabel:{color:'#8a93a6'},splitLine:{lineStyle:{color:'#1d2536'}}},
+    series:[
+      {name:'评论中位数',type:'line',smooth:true,symbol:'circle',symbolSize:7,lineStyle:{color:'#58a6ff',width:2},itemStyle:{color:'#58a6ff'},
+       label:{show:true,color:'#58a6ff',fontSize:11,formatter:p=>p.value},data:Y.map(d=>d.p50)},
+      {name:'评论 p90',type:'line',smooth:true,symbol:'circle',symbolSize:6,lineStyle:{color:'#a371f7',width:1.5,type:'dashed'},itemStyle:{color:'#a371f7'},data:Y.map(d=>d.p90)}
+    ]},true);
+  const y0=Y[0], y1=Y[Y.length-1];
+  $('ig-years-note').innerHTML=`只统计发售已满 2 年的游戏（每款都有同等的积累期），${ym.min}–${ym.max} 年。本库观测：同龄中位评论从 ${y0.y} 年的 ${y0.p50} 降到 ${y1.y} 年的 ${y1.p50}。<b>但不等于「一年比一年难」</b>：①本库本身是幸存者集合——早年被收录的多是至今仍被记着的游戏，失败作品早已无数据；②每年新发售款数从 ${fmt(y0.n)} 涨到 ${fmt(y1.n)}，注意力被摊薄。两者叠加且本库无法区分。<span class="src">${esc(ym.cutoff)}（已剔除 ${fmt(ym.n_excluded_after_cutoff)} 款）。纵轴对数刻度。</span>`;
+  // ── 玩法标签（覆盖低，默认折叠）──
+  const m=j.tags_meta;
+  $('ig-tags-summary').textContent=`SteamSpy 玩家标签 · 仅覆盖 ${fmt(m.n_pool)} 款（${(m.coverage*100).toFixed(1)}%）· 样本有选择性，参考价值有限`;
+  const tagFmt=v=>(v*100).toFixed(1)+'%';
+  const tagTip=list=>({formatter:p=>{const d=list[p[0].dataIndex];return `<b>${esc(d.label)}</b><br>样本 ${d.n} 款<br>≥1K 率 ${pc(d.k1_rate)} · lift ${d.lift_1k==null?'—':d.lift_1k.toFixed(2)+'×'}`}});
+  const T=j.tags_top, TB=j.tags_bottom;
+  igBar('c-ig-tags-top',T.map(t=>t.label),T.map(t=>t.k1_rate),T.map(t=>igLiftColor(t.lift_1k)),{max:Math.max(...T.map(t=>t.k1_rate))*1.45,fmt:tagFmt,labelWidth:118,tooltip:tagTip(T)});
+  igBar('c-ig-tags-bot',TB.map(t=>t.label),TB.map(t=>t.k1_rate),TB.map(t=>igLiftColor(t.lift_1k)),{max:Math.max(...T.map(t=>t.k1_rate))*1.45,fmt:tagFmt,labelWidth:118,tooltip:tagTip(TB)});
+  $('ig-tags-note').innerHTML=`<b>为什么折叠：</b>玩家标签只覆盖 ${fmt(m.n_pool)} / ${fmt(j.n)} 款（${(m.coverage*100).toFixed(1)}%），且有标签的这批本身就是 SteamSpy 已收录、有一定热度的游戏，<b>不是随机样本</b>。lift 的基准=有标签池内的 ${pc(m.base_k1_rate)}，不是全池。共 ${j.tags_all} 个标签满足样本≥40，图中各取首尾。「最难」一栏里 0% 的标签多为小众题材（n 仅几十款），不具统计意义。`;
+  // ── 口径与稳健性 ──
+  const sc=j.stable_check||{};
+  const rows=G.map(d=>{const a=d.all,s=(sc.genres||{})[d.g];
+    return `<tr><td><b>${esc(d.g)}</b></td><td>${fmt(a.n)}</td><td>${pc(a.k1_rate)}</td><td>${a.lift_1k.toFixed(2)}×</td><td>${s?fmt(s.n):'—'}</td><td>${s?pc(s.k1_rate):'—'}</td><td>${s?'<b>'+s.lift_1k.toFixed(2)+'×</b>':'—'}</td><td>${s?(Math.abs(s.lift_1k-a.lift_1k)<=0.35?'<span style="color:#34d399">一致</span>':'<span style="color:#f0b429">有偏移</span>'):'—'}</td></tr>`}).join('');
+  const pubRows=j.publishing.map(p=>{const k=p.label==='自发行'?'self':'external',s=(sc.publishing||{})[k];
+    return `<tr><td><b>${esc(p.label)}</b></td><td>${fmt(p.n)}</td><td>${pc(p.k1_rate)}</td><td>${p.lift_1k.toFixed(2)}×</td><td>${s?fmt(s.n):'—'}</td><td>${s?pc(s.k1_rate):'—'}</td><td>${s?'<b>'+s.lift_1k.toFixed(2)+'×</b>':'—'}</td></tr>`}).join('');
+  const prRows=j.price_scale.map(p=>{const s=(sc.price||{})[p.label];
+    return `<tr><td><b>${esc(p.label)}</b></td><td>${fmt(p.n)}</td><td>${pc(p.k1_rate)}</td><td>${p.lift_1k.toFixed(2)}×</td><td>${s?fmt(s.n):'—'}</td><td>${s?pc(s.k1_rate):'—'}</td><td>${s?'<b>'+s.lift_1k.toFixed(2)+'×</b>':'—'}</td></tr>`}).join('');
+  $('ig-stable').innerHTML=`<div class="src" style="margin-bottom:6px">全池 = 全部 ${fmt(j.n)} 款；稳定子集 = 只取 2025 年 5 月及之前发售的 ${fmt(sc.n||0)} 款（理由见下方）。lift 基准分别为各自池的 ≥1K 率（全池 ${pc(base)} / 稳定 ${pc(sc.base_k1_rate||0)}）。</div>
+    <div style="overflow-x:auto"><table><tr><th>维度</th><th>全池款数</th><th>全池 ≥1K 率</th><th>全池 lift</th><th>稳定款数</th><th>稳定 ≥1K 率</th><th>稳定 lift</th><th>判定</th></tr>${rows}${pubRows}${prRows}</table></div>`;
+  $('ig-caveat').innerHTML=`<b>① 规模 = 累计评论数，不是销量。</b>库内无销量数据；SteamSpy 拥有量字段仅覆盖约 0.5%，不足以使用。评论数是 Steam 玩家规模的常用代理，但不同类型玩家的留评习惯不同（如 MMO/F2P 留评率偏低），跨类型比较时 lift 的绝对高低会受此影响。<br>
+    <b>② 两个评论数口径。</b>本区各图用 games 表的 SteamSpy positive+negative（${fmt(j.n)} 款有值）；下方「规模榜 / 口碑分层 / 长青验证」用当日快照 daily_stats.reviews_total（约 4.7 千款）。两者是同一数据源同一算法的不同观测时点——重叠样本中 99.8% 完全相等，其余为采集先后造成的小幅差异，<b>不是矛盾</b>。本区样本大 12 倍，更适合做类型层面的统计。<br>
+    <b>③ 为什么要做稳定子集对照。</b>库内实锤：全部 Steam 游戏在 <b>2025-06</b> 起每月新增行数骤降（约 900 → 约 70，全部平台条件一致），来源 98% 是 SteamSpy 全量扫描——该扫描对 2025 年 6 月之后发售的游戏只收录少数已有热度的作品。也就是说这段时间的样本是<b>被筛过的</b>（评论中位反而虚高）。它们占本区样本约 6%，所以上面每个 lift 都用「2025-05 及之前发售」的子集重算了一遍：结论排序不变即为稳健。<br>
+    <b>④ genres 的局限。</b>Valve 官方类型只有约 10 个真实游戏类型，一款游戏平均带 2–3 个，粒度粗（「Action + Adventure + Casual」无法区分 Roguelike、平台跳跃、模拟经营）。更细的玩法分类需要玩家标签，但标签覆盖率仅 ${(m.coverage*100).toFixed(1)}%。<br>
+    <b>⑤ 「独立游戏」的边界。</b>= Valve 官方 genres 自标 Indie，与下方规模榜同一条件。自标不等于小团队：部分已具规模的工作室/发行商作品也在内（如头部代表作所示）。`;
+}
+loadIndieGenres();
 </script>
 </body>
 </html>

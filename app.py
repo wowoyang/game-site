@@ -31,6 +31,40 @@ def latest_date(con):
     return r["d"] if r else None
 
 
+_STEAM_FULL_CACHE: dict = {"key": None, "val": None}
+
+
+def latest_full_steam_date(con):
+    """Steam 最近一个「已采完」的 daily_stats 快照日。
+
+    为什么不能直接 MAX(date)：每日 08:05 采集开始后，当天日期就会成为 MAX(date)，
+    但此时当天只写入了一小部分游戏（实测采集中仅 ~13%）。以 MAX(date) 为基准的
+    JOIN 会把其余游戏全部漏掉——实测 2026-12-11 采集中：Mega Crit 厂商详情从 1 款
+    变成「库内没有」、Klei 从 4 款变 3 款、规模榜尾部错位，且页面不告知用户。
+    判据：当日 Steam 行数 ≥ 之前 5 个有数据日的均值的 90% 才算完整，否则退回前一天。
+    结果缓存 60s（SQLite 读很快，缓存只为避免每个请求都多一次聚合）。
+    """
+    now = int(time.time())
+    ck = (now // 60)
+    if _STEAM_FULL_CACHE["key"] == ck and _STEAM_FULL_CACHE["val"]:
+        return _STEAM_FULL_CACHE["val"]
+    rows = con.execute(
+        """SELECT date, COUNT(*) n FROM daily_stats
+           WHERE platform='steam' GROUP BY date ORDER BY date DESC LIMIT 8""").fetchall()
+    val = None
+    if rows:
+        # rows[0] 可能是采集中的那天；用其后的完整日估算「一天应有多少行」
+        done = [r["n"] for r in rows[1:6]]
+        avg_done = (sum(done) / len(done)) if done else 0
+        if avg_done and rows[0]["n"] < avg_done * 0.9:
+            val = rows[1]["date"] if len(rows) > 1 else rows[0]["date"]
+        else:
+            val = rows[0]["date"]
+    _STEAM_FULL_CACHE["key"] = ck
+    _STEAM_FULL_CACHE["val"] = val
+    return val
+
+
 def prev_date(con, date, n=1):
     """往前第 n 个快照日"""
     r = con.execute(
@@ -68,6 +102,37 @@ def tag_items(s):
     if isinstance(v, list):
         return [(str(x), None) for x in v]
     return []
+
+
+# ------------------------------------------------------ 日历「大作」星标判定 ----
+# ★ 的含义 = 「大厂发行的新作」。由两个**真实观测字段**同时成立判定，不含估算、不设拍脑袋阈值：
+#   条件一（出身）：publisher 精确命中 AAA 名单（复用 hit_report.AAA_PUBLISHERS，与爆款周报同一口径）
+#   条件二（非复刻）：玩家标签里没有「怀旧/复刻」类标记
+# 为什么需要条件二（2026-12-24 实测）：只看大厂会把 EA 在 2026-11-05 打包上架的 30 款 1980-90 年代
+#   老游戏（Ultima 全系/Wing Commander 全系/Crusader…，评论数 4~38）全判成「大作」，那一格会有 30 颗星，
+#   比 FINAL FANTASY 发售日还显眼。这批 30/30 带 Retro 标签（多数还带 1980s/1990's），而同期 3A 新作无一命中。
+# 为什么不用评论数/价格当第二条件（两个都被实测否决）：
+#   · 评论数 ≥100 → NBA 2K27 / EA SPORTS FC 27 / 足球经理27 / 极限竞速 6 / 红色沙漠 全是 0 评（SteamSpy 对
+#     大发行游戏常不返回口碑），最典型的 3A 会被全部漏掉，正好筛反；
+#   · 价格阈值 → EA FC 27 $27.99、MS Flight Sim $20.99（大作）会被切掉，Speedball $29.99 会留下。
+RETRO_TAGS = {"Retro", "1980s", "1980's", "1990's", "Classic", "Old School"}
+
+
+def is_blockbuster(publisher, genres, tags):
+    """是否「大厂新作」。返回 (bool, 原因)。原因用于页面 tooltip，如实说明依据。"""
+    try:
+        from hit_report import classify_tier
+    except Exception:
+        return False, "名单不可用"
+    if not publisher:
+        return False, "发行商未采集"
+    gl = genres if isinstance(genres, list) else []
+    if classify_tier(publisher, gl) != "aaa":
+        return False, "非大厂发行"
+    retro = tag_set(tags) & RETRO_TAGS
+    if retro:
+        return False, "大厂发行的怀旧复刻（%s）" % "、".join(sorted(retro))
+    return True, "大厂发行新作（发行商命中 AAA 名单）"
 
 
 # ------------------------------------------------------------------ 首页 ---
@@ -145,6 +210,29 @@ def api_new_releases_cal():
     while d < nxt:
         days.append({"date": d.isoformat(), "count": counts.get(d.isoformat(), 0)})
         d += dt.timedelta(days=1)
+    # 大作星标：该月逐日的「大厂新作」（is_blockbuster 口径）。只扫 publisher 非空行，候选集很小。
+    # 库中 release_date 日号可能带/不带前导零 → 两种写法都归一到 ISO。
+    stars = {}
+    lo_iso, hi_iso = first.isoformat(), (nxt - dt.timedelta(days=1)).isoformat()
+    for rdate, gid, name, name_cn, pub, genres, tags in con.execute(
+            "SELECT release_date, game_id, name, name_cn, publisher, genres, tags FROM games "
+            "WHERE platform='steam' AND release_date IS NOT NULL AND publisher IS NOT NULL AND publisher<>''"):
+        try:
+            d = dt.datetime.strptime(rdate, "%b %d, %Y").date()
+        except ValueError:
+            continue
+        iso = d.isoformat()
+        if iso < lo_iso or iso > hi_iso:
+            continue
+        ok, why = is_blockbuster(pub, jload(genres, []), tags)
+        if ok:
+            stars.setdefault(iso, []).append({
+                "game_id": gid, "name": name, "name_cn": name_cn, "publisher": pub, "why": why})
+    for x in days:
+        lst = sorted(stars.get(x["date"], []), key=lambda g: (g["name_cn"] or g["name"]))
+        x["stars"] = [g["name"] for g in lst]
+        x["star_list"] = lst
+        x["star_n"] = len(lst)
     # 有真实发售观测的年份（供年下拉）
     years = [r[0] for r in con.execute(
         "SELECT DISTINCT substr(release_date,-4) y FROM games "
@@ -194,21 +282,26 @@ def api_upcoming():
     # 有明确日期的行（LEFT JOIN games 取类型/开发商/中文名；富化未到则空）
     rows = con.execute(
         """SELECT u.game_id, u.name, u.release_date, u.release_text, u.rank_pop,
-                  g.name_cn, g.developer, g.genres, g.meta_json
+                  g.name_cn, g.developer, g.genres, g.meta_json, g.publisher, g.tags
            FROM steam_upcoming u LEFT JOIN games g
              ON g.platform='steam' AND g.game_id=u.game_id
            WHERE u.is_live=1 AND u.release_date IS NOT NULL AND u.release_date>=? AND u.release_date<=?
            ORDER BY u.release_date, COALESCE(u.rank_pop, 99999), u.name""", (lo.isoformat(), hi.isoformat())).fetchall()
     items = []
-    for gid, name, rdate, rtxt, rank, name_cn, dev, genres, mj in rows:
+    star_days = {}
+    for gid, name, rdate, rtxt, rank, name_cn, dev, genres, mj, pub, tags in rows:
         meta = jload(mj, {}) or {}
         ai = ai_rows.get(gid)
         d = dt.date.fromisoformat(rdate)
+        star, star_why = is_blockbuster(pub, jload(genres, []), tags)
+        if star:
+            star_days[rdate] = star_days.get(rdate, 0) + 1
         items.append({
             "game_id": gid, "name": name, "name_cn": name_cn, "developer": dev,
             "genres": jload(genres, []), "release_date": rdate, "release_text": rtxt,
             "days_left": (d - today).days,
             "rank_pop": rank,
+            "publisher": pub, "star": star, "star_why": star_why,
             "followers": meta.get("followers"),          # 预发售关注数（若有采集）
             "ai": ({"flag": ai["flag"], "desc": ai["desc"], "third": ai["third"], "kinds": ai["kinds"]} if ai else None),
         })
@@ -228,7 +321,7 @@ def api_upcoming():
     n_live = con.execute("SELECT COUNT(*) FROM steam_upcoming WHERE is_live=1").fetchone()[0]
     con.close()
     return jsonify({"ok": True, "today": today.isoformat(), "range": [lo.isoformat(), hi.isoformat()],
-                    "items": items, "vague": dict(vague), "cal": cal,
+                    "items": items, "vague": dict(vague), "cal": cal, "star_cal": star_days,
                     "n_live": n_live, "fetched_at": fetched_at,
                     "source": "Steam 官方搜索（popularcomingsoon）"})
 
@@ -279,7 +372,7 @@ def api_new_releases():
     if rdates:
         qmarks = ",".join("?" * len(rdates))
         rows = con.execute(
-            f"""SELECT game_id, name, name_cn, release_date, developer, genres, meta_json
+            f"""SELECT game_id, name, name_cn, release_date, developer, genres, meta_json, publisher, tags
                 FROM games WHERE platform='steam' AND release_date IN ({qmarks})""",
             rdates).fetchall()
     byday = defaultdict(list)
@@ -303,9 +396,12 @@ def api_new_releases():
         reviews = pos + neg
         us = meta.get("userscore") or 0
         ai = ai_rows.get(r["game_id"])
+        star, star_why = is_blockbuster(r["publisher"], jload(r["genres"], []), r["tags"])
         byday[d.isoformat()].append({
             "game_id": r["game_id"], "name": r["name"], "name_cn": r["name_cn"],
             "developer": r["developer"], "genres": jload(r["genres"], []),
+            "publisher": r["publisher"],
+            "star": star, "star_why": star_why,
             "price_usd": meta.get("price_usd"),
             "reviews": reviews if reviews > 0 else None,
             "userscore": us if us > 0 else None,
@@ -664,7 +760,7 @@ def api_steam_hit_report():
 def api_steam_indie_research():
     """独立游戏研究：Valve 自标 Indie 全量真实观测（评分数≈规模代理、好评率、价格、年份、头部厂商）。"""
     con = db()
-    latest = con.execute("SELECT MAX(date) FROM daily_stats").fetchone()[0]
+    latest = latest_full_steam_date(con)
     INDIE = "g.platform='steam' AND g.genres LIKE '%\"Indie\"%'"
     # userscore=0 是"无评分"脏值（SteamSpy 对无评价游戏返 0），必须排除——只统计真实评分
     US = "CAST(json_extract(g.meta_json,'$.userscore') AS INTEGER)"
@@ -715,6 +811,271 @@ def api_steam_indie_research():
     return jsonify(out)
 
 
+@app.route("/api/steam/indie-genres")
+def api_steam_indie_genres():
+    """独立游戏「类型 × 规模」与新增维度。全部真实观测，不估算销量。
+
+    口径说明（与 indie-research 的区别，必须页内透明）：
+    - indie-research 规模榜用 daily_stats 最新快照（约 4.7K 款有当日观测）；
+      本端点用 games.meta_json 的 SteamSpy positive+negative（约 58.5K 款），样本大 12 倍。
+    - 两者是同一数据源同一算法的不同观测时点（重叠样本 99.8% 相等），不是矛盾，但数字会有时点差。
+    - 「规模」= 累计评论数（规模代理），不是销量。库里没有销量，owners 仅覆盖 0.5% 不可用。
+    - genres 只取 Valve 的 10 个真实游戏类型；Software Training/Utilities 等非游戏类与
+      Violent/Gore 等内容描述符不参与（它们不是「类型」）。
+    - 一款游戏可属多个类型：主表按「含该类型」计（非排他），另给排他口径（仅单一类型）对照。
+    """
+    con = db()
+    con.row_factory = sqlite3.Row
+    latest = latest_full_steam_date(con)
+    INDIE = "g.platform='steam' AND g.genres LIKE '%\"Indie\"%'"
+    P = "CAST(json_extract(g.meta_json,'$.positive') AS INTEGER)"
+    N = "CAST(json_extract(g.meta_json,'$.negative') AS INTEGER)"
+    US = "CAST(json_extract(g.meta_json,'$.userscore') AS INTEGER)"
+    PJ = "CAST(json_extract(g.meta_json,'$.price_usd') AS REAL)"
+    D2W = "CAST(json_extract(g.meta_json,'$.median_2w') AS REAL)"
+    DFV = "CAST(json_extract(g.meta_json,'$.median_forever') AS REAL)"
+    # Valve 真实游戏类型（非游戏类与内容描述符排除）
+    GAME_GENRES = ['Action', 'Adventure', 'RPG', 'Strategy', 'Simulation', 'Casual',
+                   'Free To Play', 'Racing', 'Sports', 'Massively Multiplayer']
+    GG = set(GAME_GENRES)
+    REV = f"({P}+{N})"
+
+    rows = con.execute(f"""SELECT g.game_id, g.name, g.name_cn, g.developer, g.publisher, g.release_date,
+        g.genres, {REV} rev, {US} us, {PJ} price, {D2W} m2w, {DFV} mfv
+        FROM games g WHERE {INDIE} AND {REV} > 0""").fetchall()
+    con.close()
+
+    import math
+    games = []
+    for r in rows:
+        try:
+            gs = [x for x in (json.loads(r["genres"]) or []) if x in GG]
+        except Exception:
+            gs = []
+        games.append({
+            "id": r["game_id"], "name": r["name"], "cn": r["name_cn"], "dev": r["developer"],
+            "pub": r["publisher"], "rd": r["release_date"], "gs": gs, "rev": r["rev"] or 0,
+            "us": r["us"] if (r["us"] or 0) > 0 else None,          # userscore=0 是无评分脏值
+            "price": r["price"], "m2w": r["m2w"], "mfv": r["mfv"],
+        })
+    n_all = len(games)
+    revs = sorted(g["rev"] for g in games)
+
+    def pct(a, q):
+        if not a:
+            return 0
+        return a[min(len(a) - 1, max(0, int(math.ceil(q * len(a))) - 1))]
+
+    out = {
+        "ok": True, "date": latest, "n": n_all,
+        "rev_p50": pct(revs, .50), "rev_p75": pct(revs, .75), "rev_p90": pct(revs, .90),
+        "rev_p99": pct(revs, .99), "rev_total": sum(revs),
+        "hit_1k": sum(1 for v in revs if v >= 1000), "hit_10k": sum(1 for v in revs if v >= 10000),
+    }
+
+    # ── 1. 类型 × 规模（核心需求）。含该类型口径 + 排他口径 ──
+    def agg(pool):
+        n = len(pool)
+        if not n:
+            return None
+        rr = sorted(x["rev"] for x in pool)
+        rated = [x["us"] for x in pool if x["us"] is not None]
+        return {
+            "n": n, "sum": sum(rr), "mean": sum(rr) / n, "p50": pct(rr, .5), "p90": pct(rr, .9),
+            "k1": sum(1 for v in rr if v >= 1000), "k10": sum(1 for v in rr if v >= 10000),
+            "k1_rate": sum(1 for v in rr if v >= 1000) / n,
+            "k10_rate": sum(1 for v in rr if v >= 10000) / n,
+            "avg_us": round(sum(rated) / len(rated), 1) if rated else None,
+            "n_rated": len(rated),
+        }
+    per = {}
+    solo = {}
+    for g in games:
+        for x in g["gs"]:
+            per.setdefault(x, []).append(g)
+        if len(g["gs"]) == 1:
+            solo.setdefault(g["gs"][0], []).append(g)
+    base_k1 = out["hit_1k"] / n_all
+    out["genres"] = []
+    for x in GAME_GENRES:
+        a = agg(per.get(x, []))
+        s = agg(solo.get(x, []))
+        if a:
+            a["lift_1k"] = round(a["k1_rate"] / base_k1, 2)      # 爆款.lift：≥1K 评率 ÷ 全池率
+            out["genres"].append({"g": x, "all": a, "solo": s})
+    out["genres"].sort(key=lambda d: -d["all"]["sum"])
+    out["base_k1_rate"] = round(base_k1, 4)
+
+    # ── 2. 规模分桶（长尾结构）──
+    BUCKETS = [(0, 10, '<10'), (10, 50, '10-49'), (50, 200, '50-199'), (200, 1000, '200-999'),
+               (1000, 5000, '1K-4.9K'), (5000, 20000, '5K-20K'), (20000, 10 ** 13, '20K+')]
+    out["rev_buckets"] = []
+    for lo, hi, lbl in BUCKETS:
+        pool = [g for g in games if lo <= g["rev"] < hi]
+        out["rev_buckets"].append({"label": lbl, "n": len(pool), "sum": sum(g["rev"] for g in pool)})
+
+    # ── 3. 发行模式：自发行 vs 外部发行（爆款.lift）──
+    def pub_kind(g):
+        p, d = (g["pub"] or "").strip(), (g["dev"] or "").strip()
+        if not p:
+            return "unknown"
+        return "self" if p == d else "external"
+    for g in games:
+        g["pk"] = pub_kind(g)
+    out["publishing"] = []
+    for k, lbl in (("self", "自发行"), ("external", "外部发行")):
+        a = agg([g for g in games if g["pk"] == k])
+        if a:
+            a["label"] = lbl
+            a["lift_1k"] = round(a["k1_rate"] / base_k1, 2)
+            a["k10_share"] = a["k10"] / out["hit_10k"] if out["hit_10k"] else 0
+            out["publishing"].append(a)
+    out["n_pub_unknown"] = sum(1 for g in games if g["pk"] == "unknown")
+
+    # ── 4. 定价 × 规模（免费是否更容易起量）──
+    PB = [(None, 0.0001, '免费'), (0.0001, 5, '≤$5'), (5, 10, '$5-10'), (10, 15, '$10-15'),
+          (15, 25, '$15-25'), (25, 10 ** 9, '>$25')]
+    out["price_scale"] = []
+    for lo, hi, lbl in PB:
+        if lo is None:
+            pool = [g for g in games if g["price"] is not None and g["price"] < hi]
+        else:
+            pool = [g for g in games if g["price"] is not None and lo <= g["price"] < hi]
+        a = agg(pool)
+        if a:
+            a["label"] = lbl
+            a["lift_1k"] = round(a["k1_rate"] / base_k1, 2)
+            a["p50_us"] = pct(sorted(x["us"] for x in pool if x["us"] is not None), .5)
+            out["price_scale"].append(a)
+
+    # ── 5. 发售年份 × 规模（2013–2024；2025-05 之后库内严重不全，不画）──
+    # 库内实锤（scripts/indie_year_check2.py）：全部 Steam 游戏在 2025-06 同步骤降 917→98/月，
+    # 且降的行 98% 来自 SteamSpy 首批全量扫描 —— 该源对 2025-06 之后发售的游戏只收录少数
+    # 「已冒头」的，样本是被筛过的（中位反而虚高 11→40）。2025-06 起不得进入任何年份趋势。
+    # 另：older 年份中位更高不等于「当年更容易成功」——库本身是幸存者集合 + 同等积累期仍递减，
+    # 两者叠加且本库无法区分，页面须如实说明，不给「一年比一年难」的因果结论。
+    YEAR_MIN, YEAR_MAX = 2013, 2024
+    CUTOFF_NOTE = "2025-06 起库内严重不全（SteamSpy 全量扫描对该时段只收录少数已冒头游戏），不纳入趋势"
+    MIN_AGE_DAYS = 730          # 同等积累期：发售不满 2 年的游戏还在积累评论，年份之间不可比
+
+    _MON = {m: i for i, m in enumerate(
+        ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], 1)}
+
+    def parse_rd(rd):
+        """Valve 原文 'Dec 1, 2026' / 'Mar 01, 2020' → date；解析不了（'2027'/'Q1 2027'/'Coming soon'）返回 None。"""
+        try:
+            p = rd.replace(',', '').split()
+            return datetime(int(p[2]), _MON[p[0]], int(p[1])).date()
+        except Exception:
+            return None
+
+    today_s = datetime.now().date()
+    for g in games:
+        d = parse_rd(g["rd"] or "")
+        g["_d"] = d
+        g["y"] = d.year if d and YEAR_MIN <= d.year <= YEAR_MAX else None
+        g["_age"] = (today_s - d).days if d else None
+    out["by_year_scale"] = []
+    for y in range(YEAR_MIN, YEAR_MAX + 1):
+        pool = [g for g in games if g["y"] == y and g["_age"] is not None and g["_age"] >= MIN_AGE_DAYS]
+        a = agg(pool)
+        if a and a["n"] >= 30:
+            out["by_year_scale"].append({"y": y, "n": a["n"], "p50": a["p50"], "p90": a["p90"],
+                                         "k1_rate": round(a["k1_rate"], 4), "k10": a["k10"]})
+    out["year_meta"] = {"min": YEAR_MIN, "max": YEAR_MAX, "cutoff": CUTOFF_NOTE,
+                        "min_age_days": MIN_AGE_DAYS,
+                        "n_excluded_after_cutoff": sum(1 for g in games if g["_d"] and g["_d"].year >= 2025),
+                        "n_excluded_under_age": sum(1 for g in games if g["y"] and (g["_age"] or 0) < MIN_AGE_DAYS)}
+
+    # ── 5b. 稳健性对照：只用「2025-05 及之前发售」的稳定子集重算类型 lift ──
+    # 上面所有横向比较都建立在 2025-06 后样本被筛过的库上；若稳定子集下类型排序基本不变，
+    # 说明结论稳健；若变了，页面必须以稳定子集为准。两种口径并列返回，不藏。
+    STABLE_MAX = datetime(2025, 5, 31).date()
+
+    def stable_ok(g):
+        return g["_d"] is not None and g["_d"] <= STABLE_MAX
+    sp = [g for g in games if stable_ok(g)]
+    if sp:
+        s_base = sum(1 for g in sp if g["rev"] >= 1000) / len(sp)
+        sper = {}
+        for g in sp:
+            for x in g["gs"]:
+                sper.setdefault(x, []).append(g)
+        out["stable_check"] = {"n": len(sp), "base_k1_rate": round(s_base, 4), "genres": {}}
+        for x in GAME_GENRES:
+            a = agg(sper.get(x, []))
+            if a and a["n"] >= 50:
+                out["stable_check"]["genres"][x] = {
+                    "n": a["n"], "k1_rate": round(a["k1_rate"], 4),
+                    "lift_1k": round(a["k1_rate"] / s_base, 2) if s_base else None}
+        # 同理给发行模式与定价的稳定子集 lift
+        out["stable_check"]["publishing"] = {}
+        for k in ("self", "external"):
+            a = agg([g for g in sp if g["pk"] == k])
+            if a and a["n"] >= 50:
+                out["stable_check"]["publishing"][k] = {"n": a["n"], "k1_rate": round(a["k1_rate"], 4),
+                                                        "lift_1k": round(a["k1_rate"] / s_base, 2) if s_base else None}
+        out["stable_check"]["price"] = {}
+        for lo, hi, lbl in PB:
+            if lo is None:
+                pool = [g for g in sp if g["price"] is not None and g["price"] < hi]
+            else:
+                pool = [g for g in sp if g["price"] is not None and lo <= g["price"] < hi]
+            a = agg(pool)
+            if a and a["n"] >= 50:
+                out["stable_check"]["price"][lbl] = {"n": a["n"], "k1_rate": round(a["k1_rate"], 4),
+                                                     "lift_1k": round(a["k1_rate"] / s_base, 2) if s_base else None}
+
+    # ── 6. 玩法标签（仅覆盖 4.3%，如实标注；仅统计有 tags 的那部分）──
+    # tags 在 Python 侧解析（库内字典/列表双格式，统一处理，不裸 .keys()）
+    con = db()
+    con.row_factory = sqlite3.Row
+    trows = con.execute(f"""SELECT g.game_id, g.tags FROM games g
+        WHERE {INDIE} AND g.tags IS NOT NULL""").fetchall()
+    con.close()
+    by_id = {g["id"]: g for g in games}
+    tpool = {}
+    n_with_tags_in_rev_pool = 0
+    for r in trows:
+        g = by_id.get(r["game_id"])
+        if not g:
+            continue
+        n_with_tags_in_rev_pool += 1
+        try:
+            t = json.loads(r["tags"]) or {}
+        except Exception:
+            continue
+        names = t.keys() if isinstance(t, dict) else (t if isinstance(t, list) else [])
+        for x in names:
+            if isinstance(x, str) and x and x not in ('Indie', 'Early Access'):
+                tpool.setdefault(x, []).append(g)
+    tbase = [by_id[r["game_id"]] for r in trows if r["game_id"] in by_id]
+    tb = agg(tbase)
+    out["tags_meta"] = {"n_pool": n_with_tags_in_rev_pool, "coverage": round(n_with_tags_in_rev_pool / n_all, 4),
+                        "base_k1_rate": tb["k1_rate"] if tb else 0}
+    tl = []
+    for x, pool in tpool.items():
+        if len(pool) < 40:
+            continue
+        a = agg(pool)
+        if a:
+            a["lift_1k"] = round(a["k1_rate"] / tb["k1_rate"], 2) if tb and tb["k1_rate"] else None
+            a["label"] = x
+            tl.append(a)
+    tl.sort(key=lambda d: -d["k1_rate"])
+    out["tags_top"] = tl[:14]
+    out["tags_bottom"] = sorted(tl, key=lambda d: d["k1_rate"])[:10]
+    out["tags_all"] = len(tl)
+
+    # ── 7. 每个类型的头部代表作（真实游戏名 + 链接用）──
+    out["genre_top"] = {}
+    for x in GAME_GENRES:
+        pool = sorted(per.get(x, []), key=lambda g: -g["rev"])[:6]
+        out["genre_top"][x] = [{"id": g["id"], "name": g["cn"] or g["name"], "en": g["name"] if g["cn"] else None,
+                                "rev": g["rev"], "us": g["us"], "price": g["price"], "rd": g["rd"]} for g in pool]
+    return jsonify(out)
+
+
 @app.route("/api/steam/indie-dev")
 def api_steam_indie_dev():
     """头部独立厂商详情：旗下游戏 + 真实观测聚合画像（无厂商简介文本——库内无此真实来源，不编）。
@@ -725,7 +1086,7 @@ def api_steam_indie_dev():
         return jsonify({"ok": False, "msg": "缺少 dev 参数"})
     con = db()
     con.row_factory = sqlite3.Row
-    latest = con.execute("SELECT MAX(date) FROM daily_stats").fetchone()[0]
+    latest = latest_full_steam_date(con)
     INDIE = "g.platform='steam' AND g.genres LIKE '%\"Indie\"%'"
     US = "CAST(json_extract(g.meta_json,'$.userscore') AS INTEGER)"
     rows_ = con.execute(f"""SELECT g.game_id, g.name, g.name_cn, g.developer, g.publisher, g.genres, g.tags,

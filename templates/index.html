@@ -96,6 +96,14 @@ h3 .gcn{font-size:15px}
 .cal-day .n{font-size:13px;font-weight:700}
 .cal-day.sel{box-shadow:0 0 0 2px var(--accent) inset}
 .cal-day.today{border-color:var(--accent);border-width:2px}
+/* ★ 大作星标：口径=大厂发行新作（is_blockbuster），hover 出游戏名；热力格里放右上角，不挡右下计数 */
+.cal-star{position:absolute;top:1px;right:3px;font-size:14px;line-height:1;color:#f0b429;
+  text-shadow:0 0 4px rgba(0,0,0,.85),0 1px 2px rgba(0,0,0,.9);pointer-events:none}
+.cal-star.n{font-size:11px;font-weight:700;top:3px;right:3px}
+.cal-star.n::after{content:attr(data-n);font-size:10px;margin-left:1px}
+.cal-day.star{border-color:#f0b42988}
+.uc-star{color:#f0b429;font-size:13px;line-height:1;margin-right:3px;text-shadow:0 0 4px rgba(0,0,0,.85)}
+.uc-item.star{color:#f5d565;font-weight:600}
 .cal-nav{background:var(--bg3);border:1px solid var(--border);color:var(--muted);border-radius:6px;
   width:28px;height:24px;cursor:pointer;font-size:14px;line-height:1}
 .cal-sel{background:var(--bg3);border:1px solid var(--border);color:var(--muted);border-radius:6px;
@@ -306,6 +314,7 @@ h3 .gcn{font-size:15px}
         <span><span class="days-left soon">3 天</span> ≤7 天内发售</span>
         <span><span class="days-left today">今天</span> 当日发售</span>
         <span>蓝色名称 = Steam 热度序前 500（popularcomingsoon 默认序）</span>
+        <span><span style="color:#f0b429">★</span> = 大厂新作（发行商命中本站 AAA 名单，且非怀旧复刻；悬停看依据）。发行商靠商店页富化，未富化的游戏不打星——不代表不是大作</span>
         <span>日期为 Valve 商店页标示的<b>计划发售日</b>，开发者可随时改期；「Q1 2027」「2026」等模糊文案按原样列出，不推断具体日</span>
       </div>
       <div id="uc-cal-nav"></div>
@@ -725,11 +734,18 @@ async function nrRenderCal(){
     html+=j.days.map(d=>{
       const sel=d.date===NR_STATE.date;
       const isToday=d.date===today;
-      return `<div class="cal-day${sel?' sel':''}${isToday?' today':''}" data-date="${d.date}" title="${d.date}：${d.count} 款新发售"
+      // ★ 大作：后端 is_blockbuster 判定（大厂发行 + 非怀旧复刻）。title 写明是哪款，点格可看当日明细
+      const sn=d.star_n||0;
+      const starHtml=sn?`<span class="cal-star${sn>1?' n':''}" data-n="${sn}">★</span>`:'';
+      const starTip=sn?`｜★ ${d.star_list.map(g=>(g.name_cn||g.name)+'（'+g.publisher+'）').join('、')}`:'';
+      const starCls=sn?' star':'';
+      return `<div class="cal-day${starCls}${sel?' sel':''}${isToday?' today':''}" data-date="${d.date}" title="${esc(d.date)}：${d.count} 款新发售${esc(starTip)}"
         style="background:${nrHeat(d.count,max)};color:${d.count?'#0b1a10':'var(--dim)'}">
-        <span class="d">${+d.date.slice(8)}</span><span class="n">${d.count||''}</span></div>`;
+        <span class="d">${+d.date.slice(8)}</span>${starHtml}<span class="n">${d.count||''}</span></div>`;
     }).join('');
     html+='</div>';
+    const nStar=j.days.reduce((s,d)=>s+(d.star_n||0),0);
+    if(nStar)html+=`<div class="src" style="margin-top:6px">★ 本月 ${nStar} 款大作发售：金色边框的日期有大厂新作，鼠标悬停看是哪款，点击看当日明细。</div>`;
     $('nr-calendar').innerHTML=html;
     document.querySelectorAll('#nr-calendar .cal-nav').forEach(b=>b.onclick=()=>{
       NR_STATE.month=b.dataset.m;nrRenderCal();
@@ -837,9 +853,11 @@ function nrRenderList(){
           const tip=esc(`Steam 官方 AI 生成内容披露${ktxt}\n\n${(g.ai.desc||'').slice(0,400)}${(g.ai.desc||'').length>400?'…':''}${t?`\n\n第三方 AI 服务：${t.slice(0,120)}`:''}`).replace(/\n/g,'&#10;');
           aiTag=`<span class="pill ai" title="${tip}" style="cursor:help">🤖 AI${k.includes('live')?'·实时':''}</span>`;
         }
+        // ★ 大作星标：后端 is_blockbuster（大厂发行 + 非怀旧复刻）。hover 说明依据；非大作不显示星、不打扰
+        const starTag=g.star?`<span class="uc-star" title="★ ${esc(g.star_why||'')}">★</span>`:'';
         return `<tr>
         <td><div class="name-cell"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${g.game_id}/header.jpg" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
-          <div>${platBadge('steam')}${aiTag}<div class="gname" onclick="openGame('steam','${g.game_id}')">${nameHtml(g)}</div><div class="gsub">${esc(g.developer||'')}</div></div></div></td>
+          <div>${platBadge('steam')}${starTag}${aiTag}<div class="gname" onclick="openGame('steam','${g.game_id}')">${nameHtml(g)}</div><div class="gsub">${esc(g.developer||'')}${g.publisher&&(NR_STATE.f.has('indie')||g.star)?' · 发行：'+esc(g.publisher):''}</div></div></div></td>
         <td class="num-r">${g.price_usd!=null?(g.price_usd===0?'免费':'$'+g.price_usd):'—'}</td>
         <td class="num-r" title="Steam 商店页评论数 / 好评率（userscore=0 为无评分，已排除）"><span style="font-variant-numeric:tabular-nums">${rev}</span><br><span class="src">${us}</span></td>
         <td>${gs.map(x=>`<span class="pill${x===fk?' new':''}">${esc(x)}</span>`).join('')||'—'}</td>
@@ -891,10 +909,11 @@ function ucAiTag(g){
 function ucItem(g,withDate){
   const hot=g.rank_pop&&g.rank_pop<=500;
   const nm=g.name_cn||g.name, en=g.name_cn?g.name:'';
+  const starTag=g.star?`<span class="uc-star" title="★ ${esc(g.star_why||'')}">★</span>`:'';
   return `<tr>
     <td>${withDate?ucDaysLeft(g.release_date):''}</td>
     <td><div class="name-cell"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${g.game_id}/header.jpg" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
-      <div>${platBadge('steam')}${ucAiTag(g)}<div class="gname" onclick="openGame('steam','${g.game_id}')">${esc(nm)}${hot?' <span class="src" title="Steam 热度序第 '+g.rank_pop+' 名">🔥</span>':''}</div><div class="gsub">${en?esc(en)+' · ':''}${esc(g.developer||'')}</div></div></div></td>
+      <div>${platBadge('steam')}${starTag}${ucAiTag(g)}<div class="gname" onclick="openGame('steam','${g.game_id}')">${esc(nm)}${hot?' <span class="src" title="Steam 热度序第 '+g.rank_pop+' 名">🔥</span>':''}</div><div class="gsub">${en?esc(en)+' · ':''}${esc(g.developer||'')}${g.publisher?' · 发行：'+esc(g.publisher):''}</div></div></div></td>
     <td>${(g.genres||[]).slice(0,3).map(x=>`<span class="pill">${esc(x)}</span>`).join('')||'<span class="src">未填类型</span>'}</td>
     <td><a href="https://store.steampowered.com/app/${g.game_id}" target="_blank">商店页 ↗</a></td>
   </tr>`;
@@ -962,9 +981,10 @@ function ucRenderCal(){
     const iso=d.toISOString().slice(0,10);
     const inM=d.getMonth()===m-1, isT=iso===j.today, sel=iso===UC_STATE.date, past=iso<j.today;
     const gs=byDay[iso]||[], open=!!UC_STATE.more[iso], shown=open?gs:gs.slice(0,PER);
-    html+=`<div class="uc-day${inM?'':' dim'}${isT?' today':''}${past?' past':''}${sel?' sel':''}" data-date="${iso}">
-      <span class="d">${d.getDate()}</span><span class="cnt">${gs.length||''}</span>
-      ${shown.map(g=>`<a class="uc-item${g.rank_pop&&g.rank_pop<=500?' hot':''}" href="https://store.steampowered.com/app/${g.game_id}" target="_blank" title="${esc(g.name)}${g.name_cn?' · '+esc(g.name_cn):''}${g.developer?' · '+esc(g.developer):''}">${esc(g.name_cn||g.name)}</a>`).join('')}
+    const nStar=gs.filter(g=>g.star).length;
+    html+=`<div class="uc-day${nStar?' star':''}${inM?'':' dim'}${isT?' today':''}${past?' past':''}${sel?' sel':''}" data-date="${iso}">
+      <span class="d">${d.getDate()}</span><span class="cnt">${gs.length||''}${nStar?' <span title="当日 '+nStar+' 款大厂新作" style="color:#f0b429">★'+nStar+'</span>':''}</span>
+      ${shown.map(g=>`<a class="uc-item${g.star?' star':''}${g.rank_pop&&g.rank_pop<=500?' hot':''}" href="https://store.steampowered.com/app/${g.game_id}" target="_blank" title="${esc(g.name)}${g.name_cn?' · '+esc(g.name_cn):''}${g.developer?' · '+esc(g.developer):''}${g.star?'&#10;★ '+esc(g.star_why):''}">${g.star?'<span class="uc-star">★</span>':''}${esc(g.name_cn||g.name)}</a>`).join('')}
       ${gs.length>PER?`<span class="uc-more" data-d="${iso}">${open?'▲':`+${gs.length-PER}`}</span>`:''}
       ${!gs.length&&inM?'<span class="src" style="font-size:10px;margin-top:auto">—</span>':''}
     </div>`;
