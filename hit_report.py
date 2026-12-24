@@ -153,10 +153,31 @@ def _pct(values, q):
     return v[f] + (v[c] - v[f]) * (k - f)
 
 
+def latest_full_steam_date(con):
+    """最近一个「已采完」的 Steam 快照日。判据：当日行数 ≥ 前 5 日均值的 90%。
+    必要性：每日 08:05 采集开始后 MAX(date) 即变为当天，但当天要 1-2 小时才写完；周报 cron 周一 09:00
+    跑，几乎必然落在窗口内——用残缺日当 latest 会让 ~87% 游戏 cur 缺行、7 天增量算不出（与 app.py 同判据）。"""
+    try:
+        r = con.execute("SELECT MAX(date) FROM daily_stats WHERE platform='steam'").fetchone()
+        latest = r[0] if r else None
+        if not latest:
+            return None
+        n = con.execute("SELECT COUNT(*) FROM daily_stats WHERE platform='steam' AND date=?", (latest,)).fetchone()[0]
+        prev = con.execute(
+            "SELECT date, COUNT(*) FROM daily_stats WHERE platform='steam' AND date<? GROUP BY date ORDER BY date DESC LIMIT 5",
+            (latest,)).fetchall()
+        if prev and n < sum(x[1] for x in prev) / len(prev) * 0.9:
+            return prev[0][0]   # 当天残缺 → 退回前一完整日
+        return latest
+    except Exception:
+        r = con.execute("SELECT MAX(date) FROM daily_stats WHERE platform='steam'").fetchone()
+        return r[0] if r else None
+
+
 def build_report(con, today=None):
     today = today or dt.date.today()
     since = today - dt.timedelta(days=WINDOW_DAYS)
-    latest = con.execute("SELECT MAX(date) FROM daily_stats WHERE platform='steam'").fetchone()[0]
+    latest = latest_full_steam_date(con)
     week_ago = None
     if latest:
         week_ago = con.execute(
